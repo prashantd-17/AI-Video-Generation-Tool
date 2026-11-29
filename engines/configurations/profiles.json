@@ -1,0 +1,26 @@
+{
+  "low-resource": {
+    "label": "Low Resource Mode (CPU / <=4 GB VRAM)",
+    "defaultResolution": "854x480",
+    "defaultFps": 20,
+    "sequentialScenes": true,
+    "maxConcurrentJobs": 1,
+    "unloadModelsAfterTask": true
+  },
+  "balanced": {
+    "label": "Balanced Studio Mode (720p HD)",
+    "defaultResolution": "1280x720",
+    "defaultFps": 24,
+    "sequentialScenes": true,
+    "maxConcurrentJobs": 1,
+    "unloadModelsAfterTask": true
+  },
+  "quality": {
+    "label": "Quality Cinema Mode (1080p Full HD)",
+    "defaultResolution": "1920x1080",
+    "defaultFps": 30,
+    "sequentialScenes": true,
+    "maxConcurrentJobs": 1,
+    "unloadModelsAfterTask": true
+  }
+}
