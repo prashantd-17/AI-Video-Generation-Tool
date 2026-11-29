@@ -69,8 +69,12 @@ def _iter_i2v_frames(
         shift_amp_x = (ease - 0.5) * width * 0.045 + math.sin(t * 0.9) * width * 0.008
         shift_amp_y = math.cos(t * 0.7) * height * 0.006
 
-        map_x = grid_x - depth_over * shift_amp_x
-        map_y = grid_y - depth_over * shift_amp_y
+        # The warp is a resampling map, so it needs real *pixel* displacements (applied in the overscan
+        # space). Multiplying the normalised 0..1 depth straight in gives a pixel offset of well under one
+        # pixel — visually a static frame — while clamping the map away from the image area, which is what
+        # produced coloured smears near the borders.
+        map_x = grid_x - depth_over * (shift_amp_x * over_w / max(1.0, width))
+        map_y = grid_y - depth_over * (shift_amp_y * over_h / max(1.0, height))
         warped = cv2.remap(src_over, map_x, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
 
         # Smooth camera zoom + pan crop back to (width, height)

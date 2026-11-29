@@ -334,6 +334,8 @@ def render_multiplane_background(
             r = 2 + (si % 3)
             draw.ellipse((sx - r - 3, sy - r - 3, sx + r + 3, sy + r + 3), fill=accent_rgb + (alpha // 3,))
             draw.ellipse((sx - r, sy - r, sx + r, sy + r), fill=(255, 255, 220, alpha))
+                # NB: accent colours for sparkle/firefly weather must stay pale — a saturated accent
+                # (magenta, red) turns each mote into a blob that looks like a rendering bug.
 
     return img
 

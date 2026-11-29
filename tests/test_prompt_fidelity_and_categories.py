@@ -114,7 +114,8 @@ def test_scene_narratives_are_prompt_specific() -> None:
     assert "meadow" in cat_bird
 
     anime = " ".join(s.narration for s in plans["anime_fox"].scenes).lower()
-    assert "cyberpunk" in anime and "night" in anime
+    # The narrator speaks natural prose ("the neon city under a night sky"), not the internal theme key.
+    assert "neon city" in anime and "night" in anime
 
     # Scene counts scale with duration (no artificial 5-scene cap) and durations sum correctly.
     long_plan = generate_story_plan(prompt=PROMPTS["volcano"], duration=300.0, category="educational")

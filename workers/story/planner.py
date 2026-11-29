@@ -29,6 +29,7 @@ from workers.common.config import (
     DialogueLine,
     InfographicsSpec,
     ProjectMeta,
+    PromptBriefSummary,
     SceneAudioSpec,
     SceneSpec,
     StoryProductionPlan,
@@ -105,6 +106,11 @@ THEME_PALETTES: dict[str, dict[str, str]] = {
     "castle": {"skyTop": "#312E81", "skyBottom": "#A5B4FC", "groundColor": "#4C1D95", "accentColor": "#FBBF24", "weather": "sparkles"},
     "stadium": {"skyTop": "#064E3B", "skyBottom": "#34D399", "groundColor": "#047857", "accentColor": "#FACC15", "weather": "clear"},
     "home": {"skyTop": "#451A03", "skyBottom": "#92400E", "groundColor": "#78350F", "accentColor": "#FBBF24", "weather": "clear"},
+    "studio": {"skyTop": "#111827", "skyBottom": "#1F2937", "groundColor": "#0F172A", "accentColor": "#38BDF8", "weather": "clear"},
+    "office": {"skyTop": "#0F172A", "skyBottom": "#334155", "groundColor": "#1E293B", "accentColor": "#60A5FA", "weather": "clear"},
+    "cafe": {"skyTop": "#3B2A1A", "skyBottom": "#A16207", "groundColor": "#713F12", "accentColor": "#FBBF24", "weather": "clear"},
+    "library": {"skyTop": "#2C1810", "skyBottom": "#92400E", "groundColor": "#451A03", "accentColor": "#FCD34D", "weather": "clear"},
+    "city-night": {"skyTop": "#0B1026", "skyBottom": "#312E81", "groundColor": "#1E293B", "accentColor": "#F59E0B", "weather": "clear"},
 }
 
 CATEGORY_DEFAULT_STYLE: dict[str, str] = {
@@ -417,8 +423,20 @@ def build_characters(brief: PromptBrief, engine_id: str) -> list[CharacterDefini
 # Prompt-faithful offline scene construction
 # ---------------------------------------------------------------------------
 
+# Accent colours used for particle weather (sparkles/fireflies). They must stay pale: these accents are
+# painted as small glowing motes over a dark scene, so a saturated accent reads as a rendering artefact.
+_PARTICLE_ACCENTS = {
+    "space": "#C4B5FD",
+    "ocean": "#A7F3D0",
+    "castle": "#FDE68A",
+    "forest": "#BBF7D0",
+}
+
+
 def _palette_for(biome: str, time_of_day: str, weather: str) -> dict[str, str]:
     pal = dict(THEME_PALETTES.get(biome) or THEME_PALETTES["meadow"])
+    if weather in ("sparkles", "fireflies"):
+        pal["accentColor"] = _PARTICLE_ACCENTS.get(biome, "#FDE68A")
     if time_of_day == "sunset":
         pal["skyTop"] = "#7C2D12"
         pal["skyBottom"] = "#FDBA74"
@@ -471,7 +489,8 @@ def build_scenes_from_beats(
 ) -> list[SceneSpec]:
     """Translate the prompt-faithful beats into renderable SceneSpec objects."""
     names = [c.name for c in chars]
-    beats = synthesise_beats(brief, num_scenes, names, plan_categories=brief.topic_family)
+    beats = synthesise_beats(brief, num_scenes, names, plan_categories=brief.topic_family,
+                             words_per_scene=max(6.0, per_scene_duration * 2.4))
     transitions = ["fade", "dissolve", "wipeleft", "slideleft", "circleopen"]
     music_mood = brief.music_mood
     if engine_id == "explainer-2d":
@@ -542,14 +561,9 @@ def build_scenes_from_beats(
                 )
             )
 
-        place_label = biome.replace("-", " ")
-        tod_label = {"morning": "early morning", "sunset": "golden sunset", "night": "night",
-                     "studio": "studio", "day": ""}.get(tod, "")
-        weather_label = {"rain": "rain", "snow": "snowfall", "fog": "fog", "clouds": "drifting clouds",
-                         "fireflies": "fireflies", "sparkles": "drifting light motes"}.get(weather, "")
-        setting_line = ", ".join(x for x in (place_label, tod_label, weather_label) if x)
-        continuity = f"(Scene {idx + 1} of {len(beats)}: {setting_line}.)"
-        narration_text = _fit_narration(beat.narration, per_scene_duration) + " " + continuity
+        # Spoken narration is the story itself. The scene's setting already lives in `background` (theme,
+        # timeOfDay, weather) and in the on-screen caption, so it must not be read aloud as a bracketed aside.
+        narration_text = _fit_narration(beat.narration, per_scene_duration)
 
         scenes.append(
             SceneSpec(
@@ -697,9 +711,10 @@ def generate_story_plan(
     if pre.explicit_duration and abs(target_dur - 60.0) < 0.01:
         target_dur = max(4.0, min(3600.0, pre.explicit_duration))
 
-    # No artificial caps: ~10–14 s per scene for short videos, ~16–20 s for long-form.
-    ideal_scene_len = 10.0 if target_dur <= 45 else (12.0 if target_dur <= 150 else 18.0)
-    num_scenes = max(1, int(round(target_dur / ideal_scene_len)))
+    # No artificial caps: each story beat needs ~5–8 s to read on screen, and the minimum duration is 4 s,
+    # so the scene count is driven by the requested duration alone.
+    scene_len = 6.0 if target_dur <= 60 else (10.0 if target_dur <= 150 else 16.0)
+    num_scenes = max(1, int(round(target_dur / scene_len)))
     per_scene = round(target_dur / num_scenes, 2)
 
     chosen_engine = detect_engine_from_intent(category, style, clean_prompt, engine_id)
@@ -765,6 +780,20 @@ def generate_story_plan(
         project=meta,
         characters=chars,
         scenes=scenes,
+        brief=PromptBriefSummary(
+            topic=brief.topic,
+            subjectPhrase=brief.subject_phrase,
+            biome=brief.biome,
+            timeOfDay=brief.time_of_day,
+            weather=brief.weather,
+            tone=brief.tone,
+            topicFamily=brief.topic_family,
+            arcKind=brief.arc_kind,
+            audience=brief.audience,
+            isEducational=brief.is_educational,
+            characters=[f"{c.species}:{c.name}" for c in brief.creatures],
+            keyPhrases=list(brief.key_phrases)[:8],
+        ),
         generatorUsed=generator_used,
         notes=[
             f"Generated {len(scenes)} sequential scenes totalling {meta.duration}s via {generator_used}.",

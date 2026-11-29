@@ -315,6 +315,8 @@ class PromptBrief:
     is_comparison: bool
     is_list: bool
     explicit_duration: Optional[float]
+    # Optional explicit shape override (e.g. "scene" for scenic prompts, "bond" for two-hander stories).
+    arc_shape: str = ""
     notes: list[str] = field(default_factory=list)
 
     @property
@@ -392,8 +394,8 @@ def _detect_weather(prompt_low: str, biome: str) -> str:
                    "sparkles": "sparkles", "fireflies": "fireflies", "wind": "clouds"}
         return mapping.get(key, "clear")
     if biome:
-        default = BIOMES[biome]["weather"]
-        return default
+        # Some biomes are synthetic (inferred from the category, e.g. "studio"), so never assume a table entry.
+        return BIOMES.get(biome, {}).get("weather", "clear")
     return "clear"
 
 
@@ -636,10 +638,14 @@ _FORMAT_NOISE = re.compile(
     re.IGNORECASE,
 )
 # "short about X", "3D cartoon adventure about X" — leading format/adventure words without a verb glue
-_ADVENTURE_NOISE = re.compile(
-    r"^(?:an?\s+)?(?:short|animated|full-length|3d|2d|cartoon|story|tale|adventure|journey|clip|video|film)?"
-    r"(?:\s+(?:short|cartoon|adventure|journey|story|clip|video|film))?"
-    r"\s+about\s+",
+_ADVENTURE_NOISE = re.compile(r"^(?:an?\s+)?(?:[a-z0-9'-]+\s+){0,4}about\s+", re.IGNORECASE)
+# "<format words> about" is only stripped when every leading word is a format/style noun, so real
+# sentences ("a girl about to fly a kite") are never clipped.
+_FORMAT_WORD_RE = re.compile(
+    r"^(?:short|animated|full-length|feature|3d|2d|cartoon|anime|manga|pixar|cinematic|realistic|"
+    r"photorealistic|story|tale|adventure|journey|quest|clip|video|film|movie|animation|documentary|"
+    r"commercial|promo|promotional|explainer|educational|fantasy|sci-fi|scifi|kids|childrens?|musical|"
+    r"horror|comedy|drama|thriller|romance|nature|drone|of|the|a|an)$",
     re.IGNORECASE,
 )
 _DURATION_NOISE = re.compile(
@@ -657,7 +663,11 @@ def _clean_subject(prompt: str) -> str:
         text = _DURATION_NOISE.sub(" ", text)
         text = _LEAD_NOISE.sub("", text)
         text = _STYLE_NOISE.sub("", text)
-        text = _ADVENTURE_NOISE.sub("", text)
+        adv = _ADVENTURE_NOISE.match(text)
+        if adv:
+            head = [w for w in text[: adv.end()].lower().replace("about", "").split() if w not in ("a", "an", "the")]
+            if head and all(_FORMAT_WORD_RE.match(w) for w in head):
+                text = text[adv.end():]
         text = _FORMAT_NOISE.sub("", text)
         text = re.sub(
             r"^(?:explain|explaining|describe|tell me about|teach me about|teach|about|of|on|for|regarding|"
@@ -700,8 +710,16 @@ def _short_problem_title(subject: str) -> str:
         subject, maxsplit=1,
     )[0]
     words = first_clause.split()
-    if len(words) > 12:
-        words = words[:12]
+    preps = {"in", "at", "on", "under", "over", "across", "into", "through", "near", "inside", "beside",
+             "during", "after", "before", "with", "for", "to", "of", "from", "by", "as", "within"}
+    cut = None
+    if len(words) > 11:
+        # Prefer a natural stopping point before the cap rather than a mid-phrase truncation.
+        for idx in range(min(12, len(words)) - 1, 5, -1):
+            if words[idx].lower().strip(".,:;!-") in preps:
+                cut = idx
+                break
+        words = words[: (cut if cut else 12)]
     dangling = {"a", "an", "the", "and", "or", "with", "of", "in", "on", "at", "to", "for", "by", "as",
                 "from", "into", "across", "over", "under", "through", "till", "until", "then"}
     while words and words[-1].lower().strip(".,:;!-") in dangling:
@@ -712,7 +730,8 @@ def _short_problem_title(subject: str) -> str:
 
 
 def _build_title(subject: str, brief_hints: dict[str, Any], creatures: list[PromptCreature],
-                 topic_family: str, biome: str = "", is_educational: bool = False) -> str:
+                 topic_family: str, biome: str = "", is_educational: bool = False,
+                 named_cast: bool = False) -> str:
     """Compose a title strictly from the prompt's own words (plus a short, family-relevant tail)."""
     core = _short_problem_title(subject) or "An Original Animated Story"
 
@@ -761,7 +780,12 @@ def _build_title(subject: str, brief_hints: dict[str, Any], creatures: list[Prom
         return title[:118]
 
     if len(creatures) == 1:
-        return f"{core} — Starring {creatures[0].name}"[:118]
+        if named_cast:
+            return f"{core} — Starring {creatures[0].name}"[:118]
+        setting = BIOMES.get(biome, {}).get("label", "") if biome else ""
+        if setting and setting.split()[0].lower() not in core.lower():
+            return f"{core} — A {setting} Story"[:118]
+        return core[:118]
 
     return core[:118]
 
@@ -792,7 +816,9 @@ def analyse_prompt(prompt: str, category: str = "2d-cartoon", style: str = "2d-c
     biome, biome_conf = _detect_biome(low)
     if not biome:
         # Infer a sensible setting from the category & subject when the prompt has no explicit place.
-        if category in ("educational", "explainer", "presentation", "promotional", "motion-graphics"):
+        if category == "promotional":
+            biome = "studio"
+        elif category in ("educational", "explainer", "presentation", "motion-graphics"):
             biome = "classroom"
         elif category == "talking-avatar":
             biome = "home"
@@ -838,6 +864,13 @@ def analyse_prompt(prompt: str, category: str = "2d-cartoon", style: str = "2d-c
                 PromptCreature("human", "Ava", "presenter", "#3B82F6", "#1D4ED8", 0, ["warm"], "warm host", "warm"),
                 PromptCreature("human", "Noah", "co-host", "#F97316", "#C2410C", 0, ["energetic"], "energetic co-host", "bright"),
             ]
+        elif subject_is_thing and not (is_edu_category or is_edu_hint):
+            # A scenic/cinematic prompt: keep a human presence in frame but let the scene lead.
+            creatures = [
+                PromptCreature("human", "Aria", "protagonist", "#E2E8F0", "#94A3B8", 0,
+                               [], "silhouetted figure", "warm"),
+            ]
+            notes.append("Prompt describes a scene rather than a character; framing a lone human figure.")
         elif (
             subject_is_thing or is_edu_category or is_edu_hint
             or re.match(r"^(how|why|what|when|where|the\b)", low)
@@ -860,6 +893,13 @@ def analyse_prompt(prompt: str, category: str = "2d-cartoon", style: str = "2d-c
             sp, nm = theme_cast.get(biome, ("human", "Aria"))
             creatures = [PromptCreature(sp, nm, "protagonist", "#3B82F6", "#1D4ED8", 0, [], "", "warm")]
 
+    # Props and scenery (pizza, kite, tree) are not characters when the prompt names real ones.
+    if len(creatures) >= 2:
+        sentient = [c for c in creatures if c.species not in _NON_SENTIENT]
+        if len(sentient) >= 2 and len(sentient) != len(creatures):
+            creatures = sentient
+            notes.append("Props in the prompt are treated as scenery, not as extra characters.")
+
     if _dialogue_format:
         if len(creatures) < 2 or all(c.species in _NON_SENTIENT for c in creatures):
             creatures = [
@@ -881,12 +921,17 @@ def analyse_prompt(prompt: str, category: str = "2d-cartoon", style: str = "2d-c
         notes.append("Recast the presentation with a human presenter (the prompt names a product/topic, not a character).")
 
     time_of_day = _detect_time_of_day(low, biome)
+    # Only a weather word actually present in the prompt can force weather; otherwise the biome's natural
+    # default is used (so "a fox spirit in a neon city" is not turned into a rainstorm).
     weather = _detect_weather(low, biome)
     tone, mood = _detect_tone(low)
     family, fscore, arc, arc_kind = _detect_topic_family(low, category)
     audience = _detect_audience(low, category)
     subject = _build_subject_phrase(raw, keywords, creatures)
-    title = _fix_article(_build_title(subject, {}, creatures, family, biome, is_edu_hint))
+    title = _fix_article(_build_title(
+        subject, {}, creatures, family, biome, is_edu_hint,
+        named_cast=bool(_extract_proper_names(raw)),
+    ))
     if not creatures:
         # Derive a subject-character from the topic when no creature is named at all.
         if any(w in low for w in ("system", "process", "cycle", "mechanism", "how ")):
@@ -896,6 +941,35 @@ def analyse_prompt(prompt: str, category: str = "2d-cartoon", style: str = "2d-c
 
     is_educational = is_edu_hint
     is_comparison = any(w in low for w in ("compare", "comparison", "versus", "vs ", "difference between", "pros and cons"))
+
+    # A scenic prompt (drone shot, timelapse, "storm rolling across the ocean") is about the place and the
+    # light, not about a character arc — give it its own visual arc instead of a journey/pitch template.
+    _scenic_words = ("drone", "timelapse", "time-lapse", "aerial", "landscape", "scenery", "establishing shot",
+                     "b-roll", "ambience", "atmosphere", "weather", "storm", "sunrise", "sunset", "waves",
+                     "rolling", "sweeping", "panorama", "vista", "open water", "horizon")
+    is_scenic = (
+        not is_educational
+        and not is_comparison
+        and (_scenic_votes := sum(1 for w in _scenic_words if w in low)) >= 1
+        and (len(_extract_proper_names(raw)) == 0)
+        and len(_cream_species_from_mentions(raw, low)) <= 1
+        and not _dialogue_format
+    )
+    arc_shape = ""
+    _cast_size = len(creatures)
+    if is_scenic:
+        arc_shape = "scene"
+    elif not is_educational and _cast_size >= 2 and not _dialogue_format:
+        # Two or more named characters = a character story, whatever topic words happen to be in the prompt.
+        # (A robot and a dragon are a cast, not a technology explainer.)
+        if family == "friendship" or any(
+            w in low for w in ("friend", "befriend", "together", "team", "meet", "meets", "meeting", "bond")
+        ):
+            arc_shape = "bond"
+        else:
+            arc_shape = "journey"
+    elif not is_educational and family in ("story_adventure", "general") and arc_kind == "overview":
+        arc_shape = "journey"
     is_list = bool(re.search(r"\b(\d+)\s+(ways|tips|steps|reasons|ideas|facts|examples|benefits)\b", low))
 
     return PromptBrief(
@@ -912,6 +986,7 @@ def analyse_prompt(prompt: str, category: str = "2d-cartoon", style: str = "2d-c
         music_mood=mood,
         topic_family=family if fscore > 0 else "general",
         arc_kind=arc_kind,
+        arc_shape=arc_shape,
         audience=audience,
         keywords=keywords,
         key_phrases=phrases,
@@ -959,6 +1034,7 @@ _ARC_SHAPES: dict[str, list[str]] = {
     "recipe": ["ingredients", "prep", "cook", "plate", "taste"],
     "rhythm": ["spark", "build", "expression", "climax", "resolve"],
     "overview": ["intro", "context", "detail", "example", "conclusion"],
+    "scene": ["establishing", "movement", "focus", "atmosphere", "release"],
 }
 
 # Sentence frames per arc beat. {noun} is always used in object position so any noun phrase reads correctly.
@@ -971,10 +1047,11 @@ _BEAT_FRAMES: dict[str, list[str]] = {
                 "Now the pieces connect, and the pattern underneath becomes visible."],
     "stage-3": ["This is the stage doing the heavy lifting, and the change is unmistakable.",
                 "Here the transformation is fully underway."],
-    "payoff": ["By the end, the whole picture has shifted, and {hero} finally sees it.",
-               "Everything comes together, and it finally makes complete sense."],
+    "payoff": ["By the end, the whole picture has shifted, and it finally makes sense.",
+               "Everything comes together, and it finally makes complete sense.",
+               "This is the payoff — every earlier step made it possible."],
     "question": ["So what is really happening here? That question drives the whole story.",
-                 "{hero} begins with the simplest possible question."],
+                 "It all starts with the simplest possible question."],
     "step-1": ["The first piece of the answer sits right in front of us.",
                "Start with the part that everything else depends on."],
     "step-2": ["Next, the pieces connect into something bigger.",
@@ -1041,7 +1118,8 @@ _BEAT_FRAMES: dict[str, list[str]] = {
                      "Everything that did not work makes this moment possible."],
     "arrival": ["They arrive at last, and it is worth every step.",
                 "The goal is finally within reach."],
-    "meeting": ["The first meeting is cautious, and everything grows from there.",
+    "meeting": ["{lead} and {partner} meet for the first time, and everything grows from there.",
+                "The first meeting is cautious, and everything grows from there.",
                 "Two worlds notice each other for the first time."],
     "misunderstanding": ["A small misunderstanding turns an easy moment into a problem.",
                          "One wrong assumption changes the mood completely."],
@@ -1089,6 +1167,16 @@ _BEAT_FRAMES: dict[str, list[str]] = {
                "The detail is where the real answer lives."],
     "conclusion": ["To close, this is the piece worth remembering.",
                    "One idea to take away from everything above."],
+    "establishing": ["The scene opens wide, and the whole landscape announces itself.",
+                     "First impressions carry the entire mood of this place."],
+    "movement": ["Then everything starts to move, slowly at first and then all at once.",
+                 "Nothing here sits still — the whole frame is in motion."],
+    "focus": ["Look closer, and one detail carries the entire mood.",
+              "The camera settles, and suddenly the small things matter most."],
+    "atmosphere": ["Light and weather do the rest of the storytelling here.",
+                   "The air itself feels like part of the scene."],
+    "release": ["And then it lets go, leaving only the afterglow.",
+                "The moment passes, and what remains is the feeling of it."],
 }
 
 _PLACEHOLDER_NOUNS = {
@@ -1096,31 +1184,69 @@ _PLACEHOLDER_NOUNS = {
     "tiny", "giant", "drone", "shot", "adventure", "journey",
 }
 
+_DEEP_CLAUSES = (
+    "This is the part most people skip past.",
+    "Every detail here earns its place.",
+    "Watch how the pieces line up.",
+    "Nothing here happens by accident.",
+)
+
+_EDU_GENERIC = (
+    "Everything here starts with one simple rule.",
+    "Follow that rule and the next step becomes obvious.",
+    "This is the part that ties the whole idea together.",
+    "Once you see it this way, it is hard to unsee it.",
+    "Here is where the separate pieces finally click together.",
+    "The detail matters more than the headline.",
+)
+
+_DEEP_TEMPLATES = (
+    "Look closer at {noun} — this is where it gets interesting.",
+    "There is more to {noun} than first appears.",
+    "Zoom in on {noun}, and the whole picture sharpens.",
+    "This part of {noun} is easy to overlook, and it matters most.",
+)
+
+
 def _beat_label(shape_key: str) -> str:
-    return shape_key.replace("-", " ").title()
+    return shape_key.split("-deep")[0].replace("-", " ").title()
 
 
-def _arc_shapes_for(kind: str, family: str, want: int, is_educational: bool = True) -> list[str]:
-    """Expand the arc shape to `want` beats by inserting deep-dive beats between existing ones."""
-    if kind == "overview" and not is_educational:
+def _arc_shapes_for(kind: str, family: str, want: int, is_educational: bool = True,
+                    shape_override: str = "") -> list[str]:
+    """
+    Expand an arc to exactly `want` beats.
+
+    * Fewer beats than the arc -> sample the arc evenly (both ends preserved).
+    * More beats than the arc -> keep the arc's order and closing beat, distributing the extra
+      "-deepN" beats as evenly as possible *between* the original beats.
+    """
+    if shape_override and shape_override in _ARC_SHAPES:
+        kind = shape_override
+    elif kind == "overview" and not is_educational:
         kind = "bond" if family == "friendship" else "journey"
     base = _ARC_SHAPES.get(kind) or _ARC_SHAPES["overview"]
-    if family == "friendship" and kind != "bond":
+    if family == "friendship" and kind not in ("bond", "scene") and want >= 3:
         base = _ARC_SHAPES["bond"]
+
     if want <= len(base):
-        # Sample evenly, always keeping both ends
         if want == 1:
             return [base[0]]
         idxs = [round(i * (len(base) - 1) / (want - 1)) for i in range(want)]
         return [base[i] for i in idxs]
+
+    extras = want - len(base)
+    slots = len(base) - 1  # the closing beat never gets extra beats after it
+    per_slot = [0] * len(base)
+    for k in range(extras):
+        per_slot[k % slots] += 1
+
     out: list[str] = []
-    cycle = 0
-    while len(out) < want:
-        for i, key in enumerate(base):
-            if len(out) >= want:
-                break
-            out.append(key if cycle == 0 else f"{key}-deep{cycle}")
-    return out
+    for j, key in enumerate(base):
+        out.append(key)
+        for d in range(per_slot[j]):
+            out.append(f"{key}-deep{d + 1}")
+    return out[:want]
 
 
 _BIO_PHRASES = [
@@ -1140,7 +1266,8 @@ def _subject_entity(topic: str, brief_biome: str = "") -> str:
     low = topic.lower()
     for phrase in _BIO_PHRASES:
         if phrase in low:
-            return f"the {phrase}"
+            # Uncountable concepts take no article: "photosynthesis", not "the photosynthesis".
+            return phrase if phrase in _UNCOUNTABLE else f"the {phrase}"
     text = re.sub(r"^\s*(?:how|why|what|when|where)\s+(?:the\s+|a\s+|an\s+)?", "", topic, flags=re.IGNORECASE)
     text = re.sub(r"^(?:the|a|an)\s+", "", text, flags=re.IGNORECASE)
     # Cut relative clauses / prepositional tails.
@@ -1158,15 +1285,29 @@ def _subject_entity(topic: str, brief_biome: str = "") -> str:
     return entity
 
 
-def _stage_nouns(topic: str, family: str, key_phrases: list[str], creature_species: list[str] | None = None) -> list[str]:
+def _stage_nouns(topic: str, family: str, key_phrases: list[str], creature_species: list[str] | None = None,
+                 hero: str = "") -> list[str]:
     """Concrete, grammar-safe beat nouns derived from the prompt (a single subject entity)."""
-    entity = _subject_entity(topic)
+    # For character-led stories the subject entity is the lead cast, not a scenery noun.
+    entity = (hero.strip() if hero and not _hero_is_noise(hero) else "") or _subject_entity(topic)
     process_families = ("natural_process", "biology", "physics_chem", "technology", "academic_lesson", "food_cooking")
     if family not in process_families:
         return [entity]
     support = _family_support(family, topic)
     stage_words = [f"the {label.lower()} stage" for label in support["labels"]]
     return [entity] + stage_words
+
+
+_HERO_NOISE = {
+    "drone shot", "drone", "aerial", "timelapse", "time-lapse", "establishing shot", "the storm", "storm",
+    "rain", "sunset", "sunrise", "ocean", "waves", "b-roll", "ambience", "panorama", "landscape", "scenery",
+}
+
+
+def _hero_is_noise(hero: str) -> bool:
+    """True when the extracted hero phrase is really scenery/camera language rather than a character."""
+    low = hero.lower().strip()
+    return low in _HERO_NOISE or any(w in low for w in ("drone", "timelapse", "aerial", "shot of", "b-roll"))
 
 
 def _family_support(family: str, topic: str) -> dict[str, list[str]]:
@@ -1176,33 +1317,48 @@ def _family_support(family: str, topic: str) -> dict[str, list[str]]:
         "labels": ["Beginning", "Middle", "End"],
         "verbs": ["begins", "develops", "completes"],
     }
+    entity = _as_noun(_subject_entity(topic))
     table = {
         "natural_process": {
+            "openers": [
+                f"There is a fixed sequence behind {entity}, and every stage matters.",
+                "Nothing in nature skips a step, and that is the whole story.",
+            ],
             "question": f"What makes {topic} happen at all?",
             "labels": ["Trigger", "Growth", "Result"],
             "verbs": ["activates", "builds", "ripens"],
         },
         "biology": {
+            "openers": [f"Here is how {entity} works inside the body.",
+                        f"Your body runs {entity} every second, without you noticing."],
             "question": f"How does {topic} actually work inside us?",
             "labels": ["Intake", "Processing", "Delivery"],
             "verbs": ["receives", "processes", "delivers"],
         },
         "space_science": {
+            "openers": [f"To make sense of {entity}, start with its scale.",
+                        f"{entity[:1].upper() + entity[1:]} cannot be visited, so we study it from a distance."],
             "question": f"What would we see out there in {topic}?",
             "labels": ["Distance", "Scale", "Energy"],
             "verbs": ["launches", "travels", "observes"],
         },
         "physics_chem": {
+            "openers": [f"One simple rule explains {entity}, and it holds everywhere.",
+                        f"Change one variable, and {entity} changes with it."],
             "question": f"What rule of nature explains {topic}?",
             "labels": ["Cause", "Transfer", "Effect"],
             "verbs": ["applies", "transfers", "measures"],
         },
         "technology": {
+            "openers": [f"Under the surface, {entity} is a chain of simple decisions.",
+                        f"Strip away the polish, and here is how {entity} actually works."],
             "question": f"What is really happening under the hood of {topic}?",
             "labels": ["Input", "Compute", "Output"],
             "verbs": ["captures", "computes", "delivers"],
         },
         "history_social": {
+            "openers": [f"To understand {entity}, start where it began.",
+                        f"{entity[:1].upper() + entity[1:]} did not appear by accident, and the reasons still matter."],
             "question": f"What were things like before {topic}?",
             "labels": ["Before", "Turning Point", "After"],
             "verbs": ["recalls", "changes", "remembers"],
@@ -1247,68 +1403,87 @@ def _family_support(family: str, topic: str) -> dict[str, list[str]]:
 
 
 def _sensation_lines(subject: str, family: str, tone: str, key_phrases: list[str], hero: str = "") -> list[str]:
-    """Prompt-specific narration openers (no recycled filler text)."""
-    extra = key_phrases[0] if key_phrases else subject
+    """
+    Prompt-specific narration openers. Each family gets three distinct lines; no line ever starts with the
+    full subject phrase (that is what the title card already says) and no two lines repeat each other.
+    """
+    extra = (key_phrases[0] if key_phrases else "") or subject
+    if len(extra.split()) > 7:
+        extra = " ".join(extra.split()[:7])
     hero = hero or subject
+    short = " ".join(subject.split()[:8])
+
     if family == "biology":
-        return [
-            f"Inside every one of us, {subject} keeps running without ever stopping to rest.",
+        lines = [
+            "Inside every one of us, it keeps running without ever stopping to rest.",
             f"Right now, {extra} is working quietly in the background of your own body.",
-            f"Once you see how {subject} fits together, the whole picture suddenly makes sense.",
+            f"Once you see how {short} fits together, the whole picture suddenly makes sense.",
         ]
-    if family == "space_science":
-        return [
-            f"Out beyond our sky, {subject} unfolds on a scale that is hard to imagine.",
+    elif family == "space_science":
+        lines = [
+            "Out beyond our sky, it unfolds on a scale that is hard to imagine.",
             f"From this vantage point, {extra} no longer looks distant — it looks close enough to touch.",
-            f"The more precisely we measure {subject}, the stranger and more beautiful it becomes.",
+            f"The more precisely we measure {short}, the stranger and more beautiful it becomes.",
         ]
-    if family == "natural_process":
-        return [
-            f"It starts almost invisibly, and then {subject} changes everything around it.",
+    elif family == "natural_process":
+        lines = [
+            "It starts almost invisibly, and then it changes everything around it.",
             f"Watch closely: {extra} is happening right now, in slow motion.",
-            f"Nothing about {subject} is rushed — every stage depends on the one before.",
+            f"Nothing here is rushed — every stage depends on the one before it.",
         ]
-    if family == "technology":
-        return [
-            f"{subject} feels like magic until you see the simple steps underneath.",
+    elif family == "technology":
+        lines = [
+            "It feels like magic until you see the simple steps underneath.",
             f"Underneath the surface, {extra} is solving one problem at a time.",
-            f"Once the pieces click together, {subject} becomes easy to understand.",
+            f"Once the pieces click together, {short} becomes easy to explain.",
         ]
-    if family == "history_social":
-        return [
-            f"Long before today, {subject} was already changing the world around it.",
+    elif family == "history_social":
+        lines = [
+            "Long before today, it was already changing the world around it.",
             f"Look closely at the details of {extra} and the past starts to speak.",
-            f"What we inherit from {subject} still shapes the choices we make now.",
+            f"What we inherit from {short} still shapes the choices we make now.",
         ]
-    if family == "friendship":
-        return [
+    elif family == "friendship":
+        lines = [
             f"It began with something small, and the bond between {hero} grew from there.",
-            f"What started as a cautious meeting around {extra} slowly became something warmer.",
-            f"Some friendships are built in a single afternoon, without either of them noticing.",
+            f"What began as a cautious first meeting slowly turned into something warmer.",
+            "Some friendships are built in a single afternoon, without either of them noticing.",
         ]
-    if family == "business_marketing":
-        return [
-            f"Every great product begins with a real problem — and this one is about {subject}.",
+    elif family == "business_marketing":
+        lines = [
+            "Every great product begins with a real problem — and this one is easy to name.",
             f"The difference is visible the moment {extra} enters the picture.",
-            f"That is what makes {subject} worth talking about.",
+            f"That is what makes {short} worth talking about.",
         ]
-    if family == "wellness":
-        return [
-            f"Small, repeated choices are what make {subject} work.",
+    elif family == "wellness":
+        lines = [
+            "Small, repeated choices are what make it work.",
             f"Start gently with {extra} and let consistency do the rest.",
-            f"Nothing here is dramatic — and that is exactly why it lasts.",
+            "Nothing here is dramatic — and that is exactly why it lasts.",
         ]
-    if tone == "calm":
-        return [
-            f"Take a breath, and let {subject} unfold slowly.",
-            f"Nothing needs to hurry — {extra} moves at its own pace.",
-            f"Stay a moment longer and the details of {subject} come into focus.",
+    elif tone == "calm":
+        lines = [
+            "Take a breath, and let it unfold slowly.",
+            f"Nothing needs to hurry — everything here moves at its own pace.",
+            f"Stay a moment longer and the details of {short} come into focus.",
         ]
-    return [
-        f"This is the story of {hero}.",
-        f"Everything changes when {extra} enters the picture.",
-        f"And by the end, nothing about {subject.split(',')[0][:60]} looks the same.",
-    ]
+    else:
+        lines = [
+            f"This is the story of {hero}.",
+            f"Everything about this world changes once {extra} is in play.",
+            f"And by the end, nothing about {short} looks the same.",
+        ]
+
+    # Never repeat the same opener twice in one plan.
+    out: list[str] = []
+    seen: set[str] = set()
+    for line in lines:
+        key = re.sub(r"[^a-z ]", "", line.lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(line)
+    return out
 
 
 def synthesise_beats(
@@ -1316,44 +1491,107 @@ def synthesise_beats(
     scene_count: int,
     character_names: list[str],
     plan_categories: str = "",
+    words_per_scene: float = 0.0,
 ) -> list[BeatPlan]:
     """Build `scene_count` beats that follow the prompt's own arc, topic and characters."""
     family = brief.topic_family
     support = _family_support(family, brief.topic)
-    shapes = _arc_shapes_for(brief.arc_kind, family, max(1, scene_count), brief.is_educational)
-    nouns = _stage_nouns(brief.topic, family, brief.key_phrases, [c.species for c in brief.creatures])
+    shapes = _arc_shapes_for(brief.arc_kind, family, max(1, scene_count), brief.is_educational,
+                             shape_override=brief.arc_shape)
     names = character_names or ["our host"]
     lead = names[0]
     partner = names[1] if len(names) > 1 else ""
     hero = brief.hero_phrase
+    # A two-hander hero phrase ("aria and a fox") is plural, so it can only be used in object position.
+    player_cast = " and " in hero
+    nouns = _stage_nouns(brief.topic, family, brief.key_phrases, [c.species for c in brief.creatures],
+                         hero="" if brief.is_educational else hero)
+    if brief.is_educational:
+        # The explainer host is on screen, but the script is about the topic itself.
+        hero = _subject_entity(brief.topic)
     sensations = _sensation_lines(brief.topic, family, brief.tone, brief.key_phrases, hero)
     short_topic = brief.topic.split(",")[0].strip()
     if len(short_topic.split()) > 7:
         short_topic = " ".join(short_topic.split()[:7])
 
     beats: list[BeatPlan] = []
+    used_narration: set[str] = set()
     for i, shape in enumerate(shapes):
         base_shape = shape.split("-deep")[0]
         deep = "-deep" in shape
         cycle = int(shape.split("-deep")[1]) if deep else 0
 
         main_noun = nouns[i % len(nouns)]
-        frame_pool = _BEAT_FRAMES.get(base_shape) or ["{noun} carries the next part of the story."]
-        frame = frame_pool[(i + cycle) % len(frame_pool)] if len(frame_pool) > 1 else frame_pool[0]
-        narration = frame.format(topic=short_topic, noun=main_noun.lower(), hero=hero, lead=lead)
+        frame_pool = list(_BEAT_FRAMES.get(base_shape) or ["{noun} carries the next part of the story."])
+        if brief.is_educational:
+            # Subject-position {hero} breaks agreement for plural entities ("plants is..."), so explainers
+            # only use frames that name the entity in object position.
+            safe = [f for f in frame_pool if "{hero}" not in f and "{lead}" not in f and "{partner}" not in f]
+            frame_pool = safe + [_EDU_GENERIC[i % len(_EDU_GENERIC)]]
+        fmt = dict(topic=short_topic, noun=_as_noun(main_noun), hero=hero, lead=lead, partner=partner or lead)
+
+        # Candidate lines in preference order; the first one not already used becomes the narration.
+        candidates = [frame_pool[(i + k) % len(frame_pool)] for k in range(len(frame_pool))]
+        if deep:
+            candidates += [_DEEP_TEMPLATES[i % len(_DEEP_TEMPLATES)]]
+        candidates += [f"{c} {_DEEP_CLAUSES[i % len(_DEEP_CLAUSES)]}" for c in candidates[:2]]
+
+        narration = ""
+        for cand in candidates:
+            rendered = cand.format(**fmt)
+            if rendered.strip() not in used_narration:
+                narration = rendered
+                break
+        if not narration:
+            narration = f"{candidates[0].format(**fmt)} {_DEEP_CLAUSES[i % len(_DEEP_CLAUSES)]}"
+        used_narration.add(narration.strip())
         _place = BIOMES.get(brief.biome, {}).get("label", brief.biome.replace("-", " ").title())
+        _place = _place.lower() if _place.lower() in _PLACE_WITH_THE else _place
+        _place_prep = "in the" if _place.lower() in _PLACE_WITH_THE else "in"
         _tod = {"morning": "in the early morning", "sunset": "at golden sunset", "night": "under a night sky",
                 "studio": "in a studio", "day": "in full daylight"}.get(brief.time_of_day, "")
-        if not brief.is_educational and i == 0:
-            narration = f"{narration} The story opens in the {_place.lower()} {_tod}.".replace("  ", " ")
+        # The setting is written into the opening and closing beats, but only when the scene has room for it
+        # (the planner trims narration to the scene's spoken-word budget), otherwise it replaces the frame.
+        _budget = max(6, int(round(words_per_scene))) if words_per_scene else 14
+
+        def _with_extra(base: str, extra: str) -> str:
+            """Append a prompt-specific clause only when the scene has spoken-word room for it."""
+            extra = extra.strip()
+            if not extra:
+                return base
+            if len(base.split()) + len(extra.split()) <= _budget:
+                return f"{base} {extra}"
+            return base
+
+        entity_for_edu = _as_noun(_subject_entity(brief.topic))
+        if brief.is_educational and i == 0:
+            # Name the actual subject so two explainers never open with the same sentence.
+            opener = (support.get("openers") or [f"This is how {entity_for_edu} works."])[0]
+            narration = _with_extra(opener, narration) if len(opener.split()) < _budget else opener
+        elif not brief.is_educational and i == 0:
+            # The opening line always fixes the place, the light and (for stories) who we are following, so a
+            # very short video still shows where it is set instead of dropping the setting to fit the budget.
+            if brief.arc_shape == "scene":
+                opening = f"The scene opens {_place_prep} {_place} {_tod}.".rstrip(".") + "."
+            elif player_cast:
+                opening = f"{lead} and {partner} begin the story {_place_prep} {_place} {_tod}."
+            else:
+                opening = f"{lead} steps into the story {_place_prep} {_place} {_tod}."
+            narration = _with_extra(opening, narration)
         elif not brief.is_educational and i == len(shapes) - 1:
-            narration = f"{narration} It ends where it began — in the {_place.lower()}."
-        if brief.key_phrases and not brief.is_educational and i == len(shapes) // 2:
-            detail = brief.key_phrases[min(1, len(brief.key_phrases) - 1)]
-            if len(detail.split()) >= 2:
-                narration = f"{narration} Everything here comes back to {detail.lower()}."
-        if deep and cycle > 0:
-            narration = f"Going deeper ({cycle + 1}): " + narration
+            closing = f"It ends where it began — {_place_prep} {_place}."
+            narration = _with_extra(narration, closing) if len(narration.split()) + len(closing.split()) <= _budget \
+                else f"{narration.split('. ')[0]}. {closing}" if narration.count(". ") else closing
+        elif not brief.is_educational and brief.arc_shape != "scene" and i == len(shapes) // 2:
+            if player_cast:
+                narration = _with_extra(narration, f"In the end, this story belongs to {lead} and {partner}.")
+            else:
+                detail = _usable_key_phrase(brief.key_phrases)
+                if detail:
+                    narration = _with_extra(narration, f"Everything here comes back to {detail}.")
+                elif hero:
+                    narration = _with_extra(narration, f"Everything here comes back to {hero}.")
+
 
         if brief.is_educational:
             title_core = f"{_beat_label(base_shape)}: {main_noun}"
@@ -1369,22 +1607,53 @@ def synthesise_beats(
         elif i == len(shapes) - 1:
             visual = f"Closing wide shot of {brief.biome.replace('-', ' ')} with {', '.join(names[:2])}."
         else:
-            visual = f"Medium shot in {brief.biome.replace('-', ' ')}, focusing on {main_noun.lower()} and {partner or lead}."
+            visual = f"Medium shot in {brief.biome.replace('-', ' ')}, focusing on {_as_noun(main_noun)} and {partner or lead}."
 
-        # Dialogue grounded in the prompt's own subject & characters.
+        # Dialogue grounded in the prompt's own subject, setting and characters (never a generic aside).
         dialogue: list[dict[str, str]] = []
+        noun_phrase = _as_noun(main_noun)
+        presenter_mode = brief.topic_family in ("business_marketing", "wellness", "academic_lesson") or (
+            brief.is_educational and brief.topic_family not in ("friendship", "story_adventure")
+        )
         if i == 0:
-            dialogue.append({"speaker": lead, "text": f"So this is where it all starts — with {main_noun.lower()}?", "emotion": "curious"})
+            dialogue.append({
+                "speaker": lead,
+                "text": (
+                    f"So here we are — {_place_prep} {_place}." if presenter_mode
+                    else f"So this is where it all starts — {_place_prep} {_place}?"
+                ),
+                "emotion": "curious",
+            })
             if partner:
-                dialogue.append({"speaker": partner, "text": "Exactly. Watch what happens next.", "emotion": "excited"})
+                dialogue.append({
+                    "speaker": partner,
+                    "text": f"Exactly. And it all begins with {noun_phrase}.",
+                    "emotion": "excited",
+                })
         elif i == len(shapes) - 1:
-            dialogue.append({"speaker": lead, "text": f"Now the whole picture makes sense — {main_noun.lower()} ties it together.", "emotion": "happy"})
+            dialogue.append({
+                "speaker": lead,
+                "text": "Now the whole picture finally makes sense.",
+                "emotion": "happy",
+            })
             if partner:
-                dialogue.append({"speaker": partner, "text": "And that is the story, start to finish.", "emotion": "happy"})
+                dialogue.append({
+                    "speaker": partner,
+                    "text": "And that is the story, start to finish.",
+                    "emotion": "happy",
+                })
         else:
-            dialogue.append({"speaker": lead, "text": f"So {main_noun.lower()} is what makes the next step possible?", "emotion": "curious"})
+            dialogue.append({
+                "speaker": lead,
+                "text": "So what makes the next step possible?",
+                "emotion": "curious",
+            })
             if partner:
-                dialogue.append({"speaker": partner, "text": f"Precisely — follow it and the pattern becomes obvious.", "emotion": "determined"})
+                dialogue.append({
+                    "speaker": partner,
+                    "text": f"Follow it, and it starts to make sense.",
+                    "emotion": "determined",
+                })
 
         labels = list(support["labels"])
         values = [float(58 + ((i * 13) % 38)), float(64 + ((i * 17) % 32)), float(72 + ((i * 11) % 26))]
@@ -1413,6 +1682,71 @@ def synthesise_beats(
             )
         )
     return beats
+
+
+# Places that read naturally with an article ("in the meadow") — everything else takes none ("in cyberpunk").
+_PLACE_WITH_THE = {
+    "meadow", "garden", "enchanted forest", "forest", "jungle", "city", "ocean", "beach", "desert",
+    "snowfields", "mountains", "castle", "classroom", "laboratory", "home", "neon city", "stadium",
+    "studio", "office", "cafe", "library",
+}
+
+
+_UNCOUNTABLE = {"photosynthesis", "gravity", "electricity", "energy", "weather", "rain", "snow", "light",
+                "sound", "blood", "water", "air", "heat", "steam", "magma", "lava", "music", "data"}
+
+
+def _is_plural(entity: str) -> bool:
+    """Rough plural check for a subject noun phrase (used only to pick 'follow' vs 'follows')."""
+    words = entity.split()
+    if not words:
+        return False
+    head = words[-1].lower()
+    if head in _UNCOUNTABLE or entity.lower().startswith("the "):
+        return False
+    return head.endswith("s") and not head.endswith(("ss", "us", "is"))
+
+
+def _sentence_start(entity: str) -> str:
+    """Capitalise the first letter and add a determiner only when the entity is a bare common noun."""
+    if not entity:
+        return entity
+    words = entity.split()
+    if words[0].lower() in ("the", "a", "an") or words[0][:1].isupper():
+        return entity[:1].upper() + entity[1:]
+    if _is_plural(entity) or entity.lower() in _UNCOUNTABLE:
+        return entity[:1].upper() + entity[1:]
+    return "The " + entity
+
+
+def _as_noun(phrase: str) -> str:
+    """Lower-case a noun phrase for mid-sentence use, but keep capitalised proper names intact."""
+    words = phrase.split()
+    if not words:
+        return phrase
+    if words[0][:1].isupper():
+        return phrase
+    return phrase[0].lower() + phrase[1:]
+
+
+_TRAILING_ADJECTIVES = {
+    "pink", "tiny", "green", "blue", "red", "silver", "golden", "little", "big", "giant", "shy", "brave",
+    "lonely", "young", "old", "wise", "curious", "happy", "lost", "sleepy", "grumpy", "kind", "friendly",
+}
+
+
+def _usable_key_phrase(phrases: list[str]) -> str:
+    """Pick a key phrase that reads as a noun phrase (not 'tiny green' or a bare adjective) and lower-case it."""
+    for phrase in phrases:
+        words = phrase.split()
+        if len(words) < 2:
+            continue
+        if words[-1].lower() in _TRAILING_ADJECTIVES:
+            continue
+        if words[0].lower() in ("the", "a", "an") and len(words) < 3:
+            continue
+        return phrase.lower()
+    return ""
 
 
 def prompt_fidelity_report(brief: PromptBrief) -> list[str]:

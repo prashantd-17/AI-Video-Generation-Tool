@@ -150,6 +150,52 @@ export const VIDEO_CATEGORIES: VideoCategory[] = [
   { id: 'music-visualization', label: '17. Music & Audio Visualizations', defaultEngine: 'explainer-2d', defaultStyle: 'motion-graphics' },
 ];
 
+/** Species rigs the renderers actually implement (mirrors CharacterAppearance.species in the worker). */
+export const SPECIES_RIGS = [
+  { id: 'human', label: 'Human' },
+  { id: 'cat', label: 'Cat' },
+  { id: 'dog', label: 'Dog' },
+  { id: 'fox', label: 'Fox' },
+  { id: 'bird', label: 'Songbird' },
+  { id: 'owl', label: 'Owl' },
+  { id: 'rabbit', label: 'Rabbit' },
+  { id: 'bear', label: 'Bear' },
+  { id: 'lion', label: 'Lion' },
+  { id: 'monkey', label: 'Monkey' },
+  { id: 'elephant', label: 'Elephant' },
+  { id: 'penguin', label: 'Penguin' },
+  { id: 'frog', label: 'Frog' },
+  { id: 'fish', label: 'Fish' },
+  { id: 'dragon', label: 'Dragon' },
+  { id: 'dinosaur', label: 'Dinosaur' },
+  { id: 'unicorn', label: 'Unicorn' },
+  { id: 'insect', label: 'Insect' },
+  { id: 'robot', label: 'Robot' },
+  { id: 'sun', label: 'Sun' },
+  { id: 'moon', label: 'Moon' },
+  { id: 'star', label: 'Star' },
+  { id: 'cloud', label: 'Cloud' },
+  { id: 'tree', label: 'Tree' },
+  { id: 'vehicle', label: 'Vehicle' },
+  { id: 'food', label: 'Food' },
+  { id: 'object', label: 'Object' },
+];
+
+export const ACCESSORIES = [
+  { id: 'none', label: 'None' },
+  { id: 'glasses', label: 'Glasses' },
+  { id: 'hat', label: 'Cap / Hat' },
+  { id: 'scarf', label: 'Cozy Scarf' },
+  { id: 'backpack', label: 'Adventure Backpack' },
+  { id: 'bowtie', label: 'Bowtie' },
+  { id: 'crown', label: 'Crown' },
+  { id: 'headphones', label: 'Headphones' },
+  { id: 'cape', label: 'Cape' },
+  { id: 'helmet', label: 'Helmet' },
+  { id: 'badge', label: 'Badge' },
+  { id: 'wings', label: 'Wings' },
+];
+
 export const VISUAL_STYLES = [
   { id: '2d-cartoon', label: '2D Cartoon Skeletal Rig' },
   { id: 'anime', label: 'Anime Cel-Shaded' },

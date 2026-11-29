@@ -33,10 +33,31 @@ from workers.video_ai.comfy_adapter import check_comfyui_status, render_comfyui_
 # ---------------------------------------------------------------------------
 
 def _value_noise(width: int, height: int, cells: int, rng: np.random.Generator) -> np.ndarray:
-    """Smooth bilinear-interpolated value noise at a given cell resolution."""
-    cw, ch = max(2, cells), max(2, int(cells * height / max(1, width)))
-    grid = rng.random((ch, cw)).astype(np.float32)
-    return cv2.resize(grid, (width, height), interpolation=cv2.INTER_CUBIC)
+    """
+    Isotropic band-limited noise: white noise smoothed by a Gaussian whose sigma matches the requested
+    feature size, then normalised to zero mean / unit variance.
+
+    A small value-noise lattice (the obvious implementation) is numerically fine but visually wrong: with
+    only one or two cells across the frame the interpolation stretches into perfectly vertical bands, which
+    then show up as vertical striping in clouds and terrain. Blurred white noise has no lattice, so it is
+    isotropic at every scale.
+    """
+    # Feature size is measured horizontally so a noise field can be sampled with any height (e.g. a tall
+    # strip, or a single row used as a mountain skyline) and still keep its scale.
+    feature = max(2.0, width / max(1.0, float(cells)))
+    sigma = max(0.5, feature * 0.42)
+    if sigma > 48.0:
+        # Cheap large-scale octave: blur a downsampled noise field, then upsample.
+        f = max(1.0, sigma / 6.0)
+        sw, sh = max(4, int(width / f)), max(4, int(height / f))
+        small = rng.random((sh, sw)).astype(np.float32)
+        small = cv2.GaussianBlur(small, (0, 0), max(1.0, sigma / f))
+        out = cv2.resize(small, (width, height), interpolation=cv2.INTER_CUBIC)
+    else:
+        out = cv2.GaussianBlur(rng.random((height, width)).astype(np.float32), (0, 0), sigma)
+    out = out - float(out.mean())
+    std = float(out.std())
+    return out / max(1e-5, std)
 
 
 def _fractal_noise(
@@ -47,12 +68,14 @@ def _fractal_noise(
     base_cells: int = 3,
     persistence: float = 0.55,
 ) -> np.ndarray:
-    """Multi-octave fractal (fBm) noise normalized to [0, 1]."""
+    """Multi-octave fractal (fBm) noise normalised to [0, 1]."""
     out = np.zeros((height, width), dtype=np.float32)
     amp = 1.0
     total = 0.0
-    cells = base_cells
-    for _ in range(octaves):
+    cells = max(2, base_cells)
+    for _ in range(max(1, octaves)):
+        if cells > max(width, height):
+            break  # finer than the pixel grid: would only alias
         out += amp * _value_noise(width, height, cells, rng)
         total += amp
         amp *= persistence
@@ -91,15 +114,15 @@ def _rayleigh_sky(
 
     # Sun halo: inverse-square falloff + wide scattering glow (broadcast to full frame)
     dist = np.sqrt(((xx - sun_x) * 1.0) ** 2 + ((yy - sun_y) * 0.62) ** 2)
-    halo = np.exp(-(dist ** 2) / (2 * 0.20 ** 2)) * 0.85 + np.exp(-(dist ** 2) / (2 * 0.55 ** 2)) * 0.25
+    halo = np.exp(-(dist ** 2) / (2 * 0.13 ** 2)) * 0.75 + np.exp(-(dist ** 2) / (2 * 0.42 ** 2)) * 0.16
     halo = np.broadcast_to(halo, (height, width)).astype(np.float32)
     sun = np.array(sun_rgb, dtype=np.float32)
-    sky += halo[:, :, None] * sun[None, None, :] * float(sun_strength) * 0.55
+    sky += halo[:, :, None] * sun[None, None, :] * float(sun_strength) * 0.42
 
     # Horizon haze band lift (aerosol scattering)
-    haze = np.exp(-((yy - 0.52) ** 2) / (2 * 0.16 ** 2))
+    haze = np.exp(-((yy - 0.60) ** 2) / (2 * 0.10 ** 2))
     haze = np.broadcast_to(haze, (height, width)).astype(np.float32)
-    sky += haze[:, :, None] * np.array([250, 238, 220], dtype=np.float32)[None, None, :] * 0.10
+    sky += haze[:, :, None] * np.array([255, 214, 176], dtype=np.float32)[None, None, :] * 0.07
     return np.clip(sky, 0, 255)
 
 
@@ -108,9 +131,22 @@ def _blur_depth(rgb: np.ndarray, depth: np.ndarray, focus: float, amount: float)
     coc = np.clip(np.abs(depth - focus) * amount, 0.0, 1.0)
     small = cv2.resize(rgb, (max(16, rgb.shape[1] // 3), max(16, rgb.shape[0] // 3)), interpolation=cv2.INTER_AREA)
     blurred = cv2.resize(small, (rgb.shape[1], rgb.shape[0]), interpolation=cv2.INTER_CUBIC)
-    blurred = cv2.GaussianBlur(blurred, (0, 0), 3.0)
+    blurred = cv2.GaussianBlur(blurred, (0, 0), 2.2)
     mix = np.clip(coc * 1.15, 0, 1)[:, :, None]
     return np.clip(rgb.astype(np.float32) * (1 - mix) + blurred.astype(np.float32) * mix, 0, 255).astype(np.uint8)
+
+
+def _landscape_depth(height: int, width: int, horizon_y: float) -> np.ndarray:
+    """
+    A physically-sensible depth ramp for a landscape frame: everything at/below the horizon line sits on a
+    receding ground/water plane, so depth grows smoothly from the camera (bottom of frame) to infinity
+    (horizon). Using this instead of a luminance guess keeps the terrain sharp where it should be.
+    """
+    yy = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None]
+    below = np.clip((yy - horizon_y) / max(1e-3, 1.0 - horizon_y), 0.0, 1.0)
+    # 1.0 right at the horizon (infinity) -> 0.0 at the bottom edge (closest to camera)
+    depth = 1.0 - below ** 0.65
+    return np.broadcast_to(depth, (height, width)).astype(np.float32)
 
 
 def _draw_silhouette_subject(
@@ -265,8 +301,8 @@ def build_cinematic_plate(
     sky_top = hex_to_rgb(scene.background.skyTop, (18, 38, 84))
     sky_bot = hex_to_rgb(scene.background.skyBottom, (215, 160, 120))
     if is_sunset:
-        sky_top = (58, 46, 104)
-        sky_bot = (255, 154, 92)
+        sky_top = (38, 26, 74)
+        sky_bot = (255, 138, 62)
     elif is_night:
         sky_top = (8, 12, 30)
         sky_bot = (52, 62, 96)
@@ -274,10 +310,13 @@ def build_cinematic_plate(
         sky_top = (86, 116, 190)
         sky_bot = (255, 214, 170)
     accent = hex_to_rgb(scene.background.accentColor, (255, 196, 128))
+    # Horizon line (shared by the sky, the water plane and the depth-of-field ramp).
+    horizon_y = 0.460 if theme not in ("ocean", "beach") else 0.415
 
     # --- Sky & atmosphere -------------------------------------------------
     sun_x = 0.22 + 0.55 * ((scene.index % 3) / 2.0)
-    sun_y = 0.30 if is_sunset else (0.20 if not is_night else 0.14)
+    # A low sun is the single strongest "golden hour" cue: sit it just above the horizon and make it big.
+    sun_y = (horizon_y - 0.075) if is_sunset else (0.20 if not is_night else 0.14)
     sky = _rayleigh_sky(
         width,
         height,
@@ -285,50 +324,112 @@ def build_cinematic_plate(
         horizon_rgb=sky_bot,
         sun_x=sun_x,
         sun_y=sun_y,
-        sun_rgb=(255, 224, 178) if not is_night else (196, 214, 255),
-        sun_strength=0.45 if is_night else 0.70,
+        sun_rgb=(255, 206, 146) if not is_night else (196, 214, 255),
+        sun_strength=0.34 if is_night else 0.34,
     )
     if theme == "space":
         sky = _rayleigh_sky(width, height, (3, 5, 16), (14, 20, 48), 0.8, 0.18, (180, 200, 255), 0.5)
 
-    # --- Photographic cloud decks: silhouette-shaped, layered, lit from the sun side ---
+    # --- Photographic cloud decks -------------------------------------------------------------
+    # Clouds are the single most important realism cue, so they get proper structure: fractal fields are
+    # vertically compressed toward the horizon (perspective), shaded by a fake normal derived from the
+    # field's slope so tops are bright and undersides are dark, and rim-lit on the sun side.
     sun_screen = np.array([sun_x, sun_y], dtype=np.float32)
     yy_n = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None]
     xx_n = np.linspace(0.0, 1.0, width, dtype=np.float32)[None, :]
-    for deck, (cells, cover, brightness, tint) in enumerate(
-        ((3, 0.62, 0.62, (255, 244, 232)), (6, 0.70, 0.30, (238, 230, 226)), (11, 0.76, 0.14, (216, 212, 216)))
-    ):
-        field = _fractal_noise(width, height, rng, octaves=6, base_cells=cells, persistence=0.62)
-        field = cv2.GaussianBlur(field, (0, 0), max(0.8, width * 0.0016 * (deck + 1)))
-        if deck == 0:
-            # Storm deck: hard-edged, darker underside
-            mask = np.clip((field - cover) / 0.16, 0, 1) ** 0.7
-        else:
-            mask = np.clip((field - cover) / 0.30, 0, 1)
-        mask = mask.astype(np.float32)
-        mask = mask * np.clip(1.02 - yy_n * (0.62 + 0.26 * deck), 0, 1)  # fade toward the horizon
-        mask = mask ** 1.4
-        # Directional cloud lighting: brighter toward the sun
-        dist_sun = np.sqrt((xx_n - sun_screen[0]) ** 2 + (yy_n - sun_screen[1]) ** 2)
-        lit = np.clip(1.15 - dist_sun * 1.5, 0.35, 1.15)
-        col = np.array(tint if not is_night else (70, 84, 120), dtype=np.float32)
-        # Bottom-lit silver lining on the storm layer at sunset
-        if deck == 0 and (is_sunset or True):
-            edge = np.clip(1.0 - np.abs(mask - 0.35) * 3.2, 0, 1)
-            col = col * (1 + edge[:, :, None] * 0.22)
-        sky = sky * (1 - mask[:, :, None] * brightness) + (col[None, None, :] * lit[:, :, None]) * mask[:, :, None] * brightness
+    sky_horizon = max(1, int(height * horizon_y))
 
-    # Volumetric light shafts breaking through the cloud deck toward the water/ground
+    def _cloud_field(cells: int, octaves: int = 5) -> np.ndarray:
+        """
+        Build the cloud noise at *sky* resolution (perspective compression), never by squashing a
+        full-frame field: down-sampling high-frequency octaves is what produces the vertical
+        stripe/moiré artefacts that read as a striped curtain behind the sun.
+        """
+        top_h = max(24, int(sky_horizon * 0.80))
+        field = _fractal_noise(width, top_h, rng, octaves=octaves, base_cells=cells, persistence=0.55)
+        field = cv2.GaussianBlur(field, (0, 0), max(0.9, width * 0.0022))
+        out = np.empty((height, width), dtype=np.float32)
+        out[:top_h] = field
+        out[top_h:] = field[-1]  # fill down to the horizon line
+        return out
+
+    # Large-scale mask so the sky is not uniformly covered: real skies have expanses of open colour
+    # between cloud banks, and that contrast is what makes them read as photographic.
+    openness = _fractal_noise(width, height, rng, octaves=3, base_cells=2, persistence=0.5)
+    openness = cv2.GaussianBlur(openness, (0, 0), max(6.0, width * 0.03))
+    openness = np.clip((openness - 0.16) / 0.62, 0.0, 1.0)
+
+    cloud_density = np.zeros((height, width), dtype=np.float32)
+    decks = (
+        # cells, coverage, opacity, tint
+        (3, 0.30, 0.96, (196, 204, 228) if not is_sunset else (255, 168, 130)),
+        (6, 0.34, 0.72, (228, 232, 246) if not is_sunset else (255, 162, 126)),
+        (12, 0.38, 0.44, (242, 245, 255) if not is_sunset else (255, 198, 168)),
+    )
+    for deck, (cells, cover, opacity, tint) in enumerate(decks):
+        field = _cloud_field(cells, octaves=5)
+
+        # Coverage mask: soft shoulders give billowy edges rather than a flat fog.
+        mask = np.clip((field - cover) / 0.20, 0.0, 1.0) ** 0.8
+        mask *= openness
+        mask *= np.clip(1.10 - yy_n * 1.05, 0.0, 1.0)  # fade out toward the horizon
+
+        # Fake normal from the field gradient -> top-lit / bottom-shaded volume.
+        gy, gx = np.gradient(field)
+        light = np.clip(0.55 + (-gy * 26.0) + (-gx * 9.0), 0.0, 1.35)
+        dist_sun = np.sqrt((xx_n - sun_screen[0]) ** 2 + ((yy_n - sun_screen[1]) * 1.6) ** 2)
+        sun_lit = np.clip(1.15 - dist_sun * 1.15, 0.22, 1.15)
+        shade = np.array((30, 30, 52) if not is_night else (14, 17, 30), dtype=np.float32)
+        lit_col = np.array(tint if not is_night else (74, 86, 118), dtype=np.float32)
+        col = shade[None, None, :] + (lit_col - shade)[None, None, :] * (light * sun_lit)[:, :, None]
+
+        # Silver lining: bright edges where the mask transitions, strongest near the sun.
+        edge = np.clip(1.0 - np.abs(mask - 0.42) * 3.4, 0.0, 1.0) * mask
+        col = col + edge[:, :, None] * np.array((255, 248, 236), dtype=np.float32)[None, None, :] * (
+            0.34 * sun_lit[:, :, None]
+        )
+
+        a = (mask * opacity)[:, :, None]
+        sky = sky * (1.0 - a) + col * a
+        cloud_density = np.clip(cloud_density + mask * opacity, 0.0, 1.0)
+
+    # Aerial perspective right above the horizon: everything there dissolves into the haze colour.
+    haze_band = np.clip(1.0 - np.abs(yy_n - horizon_y) / 0.07, 0.0, 1.0) ** 1.6
+    haze_col = np.array(sky_bot, dtype=np.float32) * 0.8 + np.array((190, 190, 200), dtype=np.float32) * 0.2
+    sky = sky * (1.0 - haze_band[:, :, None] * 0.20) + haze_col[None, None, :] * haze_band[:, :, None] * 0.20
+
+    # Crepuscular rays: light escapes only through gaps in the cloud deck, so the shaft pattern is the
+    # inverse of the cloud density (that dependency is what stops it looking like striped wallpaper).
     if not is_night:
+        gap = np.clip(1.0 - cloud_density * 1.35, 0.0, 1.0) ** 1.5
+        ang = np.arctan2(yy_n - sun_y, (xx_n - sun_x) * 1.05)
         shafts = np.zeros((height, width), dtype=np.float32)
-        for s_i in range(9):
-            ang = -1.15 + s_i * 0.06
-            band = ((xx_n - sun_x) * math.sin(ang) + (yy_n - sun_y) * math.cos(ang))
-            perp = np.abs((xx_n - sun_x) * math.cos(ang) - (yy_n - sun_y) * math.sin(ang))
-            width_b = 0.012 + 0.006 * s_i
-            shafts += np.clip(1 - perp / width_b, 0, 1) * np.clip(1 - band * 1.4, 0, 1) * 0.045
-        shafts = cv2.GaussianBlur(shafts.astype(np.float32), (0, 0), max(2.0, width * 0.006))
-        sky = np.clip(sky + shafts[:, :, None] * np.array([255, 236, 198], dtype=np.float32)[None, None, :], 0, 255)
+        for k in range(4):
+            jitter = (math.sin(k * 12.9898) * 43758.5453) % 1.0
+            a0 = -math.pi + jitter * 2 * math.pi
+            w0 = 0.34 + 0.16 * ((k * 7) % 5) / 4.0
+            shafts += np.exp(-((ang - a0) ** 2) / (2 * w0 ** 2)) * (0.4 + 0.6 * jitter)
+        shafts *= gap
+        # Keep the effect tightly local to the sun: wide-angle wedges turn into vertical stripes far away.
+        dist_sun2 = np.sqrt((xx_n - sun_x) ** 2 + ((yy_n - sun_y) * 1.4) ** 2)
+        shafts *= np.clip(1.0 - dist_sun2 * 2.3, 0.0, 1.0) ** 1.5
+        shafts = cv2.GaussianBlur(shafts.astype(np.float32), (0, 0), max(3.0, width * 0.010))
+        sky = np.clip(sky + shafts[:, :, None] * np.array([255, 218, 172], dtype=np.float32)[None, None, :] * 0.34, 0, 255)
+
+    # Volumetric light: a single, wide, radially-blurred glow around the sun instead of discrete bands.
+    # (Discrete bands read as a striped curtain — real haze scatters smoothly around the source.)
+    if not is_night:
+        glow_r = np.sqrt(((xx_n - sun_x) * 1.0) ** 2 + ((yy_n - sun_y) * 0.75) ** 2)
+        core = np.exp(-(glow_r ** 2) / (2 * 0.055 ** 2)) * 0.55
+        wide = np.exp(-(glow_r ** 2) / (2 * 0.26 ** 2)) * 0.20
+        # Slight downward bias: sunlight pools toward the horizon/water.
+        downward = np.clip((yy_n - sun_y) * 1.4, 0.0, 1.0) * 0.10
+        glow = np.clip(core + wide + downward, 0.0, 1.2)
+        glow = cv2.GaussianBlur(glow.astype(np.float32), (0, 0), max(1.5, width * 0.004))
+        sky = np.clip(
+            sky + glow[:, :, None] * np.array([255, 226, 178], dtype=np.float32)[None, None, :],
+            0, 255,
+        )
 
     # Normalise the sky buffer to a plain (H, W, 3) float32 image.
     sky = np.array(sky, dtype=np.float32).reshape(height, width, 3)
@@ -336,11 +437,19 @@ def build_cinematic_plate(
     # Sun disc + tight core glow
     if not is_night:
         sun_px = (int(sun_x * width), int(sun_y * height))
-        disc = max(4, int(min(width, height) * 0.022))
-        glow = sky.copy()
-        cv2.circle(glow, sun_px, disc * 3, (255, 226, 168), -1, lineType=cv2.LINE_AA)
-        sky = sky * 0.86 + glow * 0.14
-        cv2.circle(sky, sun_px, disc, (255, 252, 236), -1, lineType=cv2.LINE_AA)
+        disc = max(4, int(min(width, height) * (0.042 if is_sunset else 0.024)))
+        # Radial falloff bloom drawn with alpha rings (a flat circle reads as a sticker).
+        sun_layer = np.zeros((height, width, 3), dtype=np.float32)
+        for ring in range(disc * 7, disc, -max(1, disc // 5)):
+            t = 1.0 - (ring - disc) / max(1.0, disc * 6.0)
+            a = 0.030 * max(0.0, t) ** 2.4
+            cv2.circle(sun_layer, sun_px, ring, (255, 200, 138), -1, lineType=cv2.LINE_AA)
+            sun_layer = cv2.addWeighted(sun_layer, 1.0, sun_layer, 0.0, 0.0)
+            sky = np.clip(sky + sun_layer * a, 0, 255)
+            sun_layer[:] = 0
+        # Hot core, slightly warm-white rather than pure white
+        cv2.circle(sky, sun_px, disc, (255, 248, 226), -1, lineType=cv2.LINE_AA)
+        cv2.circle(sky, sun_px, max(2, int(disc * 0.78)), (255, 255, 250), -1, lineType=cv2.LINE_AA)
 
     if theme == "space":
         # Deep nebula + stars + ringed planet
@@ -368,8 +477,33 @@ def build_cinematic_plate(
         mask = (planet > 0)[:, :, None]
         sky = np.where(mask, pcol * planet[:, :, None] + sky * (1 - planet[:, :, None]), sky)
 
+    # --- Distant haze & mist banks ------------------------------------------------------------
+    # Depth separation: a soft band of mist sitting on the horizon (misty valleys, sea haze, dust) and a
+    # couple of low drifting banks in front of the far ridges. This is what makes a landscape feel deep
+    # rather than like two flat halves of colour.
+    horizon = int(height * horizon_y)
+    haze_col = np.array(sky_bot, dtype=np.float32) * 0.62 + np.array((198, 204, 214), dtype=np.float32) * 0.38
+    yy_f = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None]
+    flat = np.clip(1.0 - np.abs(yy_f - horizon_y) / 0.11, 0.0, 1.0) ** 2.0
+    mist = _fractal_noise(width, height, rng, octaves=4, base_cells=5, persistence=0.55)
+    mist = cv2.GaussianBlur(mist, (0, 0), max(3.0, height * 0.012))[:, :, None]
+    sky = np.clip(
+        sky * (1 - flat * 0.10)[:, :, None]
+        + (haze_col[None, None, :] * (0.80 + 0.30 * mist)) * (flat[:, :, None] * 0.10),
+        0, 255,
+    )
+    for bank in range(2):
+        bank_y = horizon_y - 0.055 - bank * 0.05
+        band = np.clip(1.0 - np.abs(yy_f - bank_y) / (0.030 + 0.012 * bank), 0.0, 1.0) ** 2.0
+        band = band * _fractal_noise(width, height, rng, octaves=4, base_cells=7 + bank * 3, persistence=0.6)
+        band = cv2.GaussianBlur(band.astype(np.float32), (0, 0), max(3.0, height * 0.010))
+        sky = np.clip(
+            sky * (1 - band[:, :, None] * 0.16)
+            + np.array((230, 232, 240), dtype=np.float32)[None, None, :] * band[:, :, None] * 0.16,
+            0, 255,
+        )
+
     # --- Ground / water / city ------------------------------------------
-    horizon_y = 0.460 if theme not in ("ocean", "beach") else 0.415
     horizon = int(height * horizon_y)
     mask_ground = _horizon_mask(width, height, horizon_y)
 
@@ -401,69 +535,172 @@ def build_cinematic_plate(
         plate = plate * (1 - under) + ground * under
 
     elif theme in ("ocean", "beach"):
-        water_col = np.array((10, 34, 58) if is_night else (14, 62, 96), dtype=np.float32)
+        # --- Open water: perspective ripple lattice, choppy crests, sky reflection, sun glitter -------
+        water_col = np.array((12, 34, 56) if is_night else (16, 62, 96), dtype=np.float32)
         water = np.ones((height, width, 3), dtype=np.float32) * water_col[None, None, :]
-        # Perspective compression: ripples are tiny near the horizon, large near the camera.
-        yy_water = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None]
-        ripple_small = _fractal_noise(width, height, rng, octaves=5, base_cells=14, persistence=0.55)
-        ripple_big = _fractal_noise(width, height, rng, octaves=4, base_cells=5, persistence=0.6)
-        blend = np.clip((yy_water - horizon_y) / max(1e-3, 1.0 - horizon_y), 0, 1)
-        ripple = np.ascontiguousarray(ripple_small * (1 - blend) + ripple_big * blend, dtype=np.float32)
-        ripple = cv2.GaussianBlur(ripple, (0, 0), 1.0)
-        water += (ripple[:, :, None] - 0.5) * np.array([34, 46, 52], dtype=np.float32)[None, None, :]
-        # Storm-chop highlights
-        crest = np.clip((ripple - 0.74) / 0.26, 0, 1) ** 1.6
-        water += crest[:, :, None] * np.array([120, 150, 160], dtype=np.float32)[None, None, :]
-        # Sky reflection on the water surface (darker, desaturated copy of the sky)
+
+        # Ripples. Ocean texture at a distance is dominated by two things: (a) fine, high-frequency
+        # "cat's paw" wind texture, and (b) the slow swell. Both are perspective-compressed toward the
+        # horizon. Everything is smooth noise — no analytic sine terms, which create the banding/stripe
+        # artefacts that make procedural water look synthetic.
+        yy_w = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None]
+        depth_t = np.clip((yy_w - horizon_y) / max(1e-3, 1.0 - horizon_y), 0.0, 1.0)
+        dist = 1.0 - depth_t  # 0 at the bottom edge (near camera), 1 at the horizon
+
+        # Fine wind texture. It is generated at the frame's own aspect (so isotropic blobs stay round)
+        # and then foreshortened with an anisotropic blur that grows toward the horizon — that is what
+        # compressing a water plane into perspective does, without stretching noise into vertical streaks.
+        fine = _fractal_noise(width, height, rng, octaves=5, base_cells=44, persistence=0.6)
+        fine = cv2.GaussianBlur(fine, (0, 0), max(0.6, width * 0.0012))
+        smear = cv2.GaussianBlur(fine, (max(3, width // 220) | 1, max(5, height // 40) | 1), 0)
+        fine = fine * (1.0 - dist ** 1.4) + smear * (dist ** 1.4)
+
+        # Slow swell: broad, low-contrast, and stretched horizontally by the viewing angle.
+        swell = _fractal_noise(width, height, rng, octaves=4, base_cells=7, persistence=0.55)
+        swell = cv2.GaussianBlur(swell, (max(3, width // 90) | 1, max(9, height // 22) | 1), 0)
+        swell = cv2.resize(swell, (width, height), interpolation=cv2.INTER_LINEAR)
+
+        # Distance blend: fine texture is only legible near the camera; the far water is nearly flat.
+        ripple = np.ascontiguousarray(
+            (fine - 0.5) * (0.35 + 0.65 * (1.0 - dist) ** 1.2) + (swell - 0.5) * 0.55,
+            dtype=np.float32,
+        )
+
+        # Shading: crests catch the sky light, troughs fall into shadow.
+        water += ripple[:, :, None] * np.array([30, 44, 54], dtype=np.float32)[None, None, :]
+        crest = np.clip((ripple - 0.10) / 0.42, 0.0, 1.0) ** 1.7
+        water += crest[:, :, None] * np.array([84, 118, 134], dtype=np.float32)[None, None, :]
+
+        # Sky reflection: strongest near the horizon (grazing angle) and weaker toward the camera.
         refl = np.ascontiguousarray(np.asarray(sky, dtype=np.float32)[::-1, :, :])
-        refl = cv2.resize(cv2.resize(refl, (max(8, width // 8), max(8, height // 2)), interpolation=cv2.INTER_AREA),
-                          (width, height), interpolation=cv2.INTER_LINEAR)
-        refl = np.dstack([cv2.GaussianBlur(refl[:, :, c], (0, 0), max(3.0, height * 0.02)) for c in range(3)])
-        water = water * 0.84 + refl * 0.16
-        # Sun glitter path (stretched specular band under the sun)
-        stretch = max(3, int(height * 0.02)) | 1
-        path = cv2.GaussianBlur(ripple, (max(3, int(width * 0.02)) | 1, stretch), 0)
-        path = np.clip((path - 0.56) / 0.44, 0, 1) ** 1.3
-        sun_col = np.array((255, 224, 176) if not is_night else (186, 208, 255), dtype=np.float32)
-        x_fall = np.exp(-((np.linspace(0, 1, width, dtype=np.float32)[None, :] - sun_x) ** 2) / (2 * 0.075 ** 2))
-        water = np.clip(water + path[:, :, None] * sun_col[None, None, :] * (0.35 + 1.25 * x_fall[:, :, None]), 0, 255)
+        refl = cv2.GaussianBlur(refl, (0, 0), max(2.0, height * 0.010))
+        refl_w = np.clip(0.40 - depth_t * 0.08, 0.0, 0.40)
+        water = water * (1.0 - refl_w[:, :, None]) + refl * refl_w[:, :, None]
+
+        # Breaking crests: elongated whitecaps following the swell (a key ocean-read cue).
+        caps = _fractal_noise(width, height, rng, octaves=3, base_cells=24, persistence=0.5)
+        caps = cv2.GaussianBlur(caps, (max(5, width // 200) | 1, 1), 0)
+        cap_mask = np.clip((caps * 0.55 + ripple * 0.45 - 0.66) / 0.20, 0.0, 1.0) ** 2.2
+        cap_mask *= np.clip(1.05 - dist * 0.95, 0.0, 1.0)
+        water = water + cap_mask[:, :, None] * np.array([188, 202, 210], dtype=np.float32)[None, None, :] * 0.30
+
+        # Sun glitter: a vertical, widening specular path under the sun.
+        sun_col = np.array((255, 226, 178) if not is_night else (186, 208, 255), dtype=np.float32)
+        x_fall = np.exp(-((np.linspace(0.0, 1.0, width, dtype=np.float32)[None, :] - sun_x) ** 2) / (2 * 0.075 ** 2))
+        sparkle = np.clip((ripple * 0.5 + 0.5 - 0.62) / 0.38, 0.0, 1.0) ** 1.2
+        glitter = sparkle * x_fall * np.clip(0.45 + depth_t * 1.9, 0.0, 2.2)
+        water = np.clip(water + glitter[:, :, None] * sun_col[None, None, :] * 1.35, 0, 255)
+
+        # Wet-edge darkening right under the horizon keeps the two planes visually separate.
+        seam = np.clip(1.0 - np.abs(yy_w - horizon_y) / 0.035, 0.0, 1.0)
+        water *= (1.0 - seam[:, :, None] * 0.22)
         water = np.array(water, dtype=np.float32).reshape(height, width, 3)
         plate = sky * (1 - mask_ground[:, :, None]) + water * mask_ground[:, :, None]
+
         if theme == "beach":
-            sand_y = int(height * 0.86)
-            sand_col = np.array((214, 188, 150) if not is_night else (96, 86, 74), dtype=np.float32)
-            sand_noise = _fractal_noise(width, height, rng, octaves=4, base_cells=10)
-            plate[sand_y:] = sand_col[None, None, :] + (sand_noise[sand_y:, :, None] - 0.5) * 26
+            sand_y = int(height * 0.84)
+            sand_col = np.array((206, 180, 142) if not is_night else (86, 78, 66), dtype=np.float32)
+            sand_noise = _fractal_noise(width, height, rng, octaves=5, base_cells=9)
+            plate[sand_y:] = sand_col[None, None, :] + (sand_noise[sand_y:, :, None] - 0.5) * 30
+            # Foam line where the water meets sand
+            foam = (np.clip(1.0 - np.abs(np.arange(height, dtype=np.float32) - sand_y) / 7.0, 0, 1) ** 2)[:, None]
+            plate = np.clip(plate + foam[:, :, None] * np.array((236, 242, 246), dtype=np.float32)[None, None, :] * 0.8, 0, 255)
 
     elif theme in ("mountain", "snow"):
-        # Layered mountain ridges with atmospheric perspective
+        # Layered ridges painted FAR to NEAR (painter's algorithm). Masks are built per column with numpy
+        # (rows from the crest down) instead of polygons: a jagged skyline makes a polygon self-intersect,
+        # which spills fill above the ridge line.
         plate = sky.copy()
-        base_col = (232, 240, 250) if theme == "snow" else (86, 104, 128)
+        xs = np.arange(width, dtype=np.float32)
+        ys = np.arange(height, dtype=np.float32)[:, None]
         layers = 4
-        for li in range(layers):
-            far = (layers - 1 - li) / float(layers - 1)
-            ridge = _fractal_noise(width, height, rng, octaves=5, base_cells=3 + li * 2, persistence=0.62)
-            profile = np.zeros(width, dtype=np.float32)
-            for x in range(width):
-                profile[x] = ridge[int(height * 0.5), x]
-            ridge_y = horizon - (height * 0.20) * (1.0 - far) + (profile - 0.5) * height * 0.15 - height * 0.05 * li
-            for x in range(width):
-                y_top = int(np.clip(ridge_y[x] + height * 0.16 * (1 - far) * 0.4, 0, height))
-                if y_top >= height:
-                    continue
-                depth_t = 1.0 - far
-                snow_cap = 0.35 + far * 0.45
-                col = np.array(base_col, dtype=np.float32) * (0.55 + depth_t * 0.5)
-                haze = np.array(sky_bot, dtype=np.float32) * (0.55 - far * 0.35)
-                col = col * (1 - (0.45 - far * 0.3)) + haze * (0.45 - far * 0.3)
-                cv2.line(plate, (x, y_top), (x, height - 1), col.astype(np.uint8).tolist(), 1)
-                # Snow cap near the ridge crest
-                cap_h = int(height * 0.035 * snow_cap)
-                if li == 0 and cap_h > 2:
-                    cv2.line(plate, (x, y_top), (x, min(height - 1, y_top + cap_h)), (246, 250, 255), 1)
-        ground_y = int(height * 0.80)
-        g_col = (240, 246, 252) if theme == "snow" else (78, 96, 78)
-        plate[ground_y:] = plate[ground_y:] * 0.25 + np.array(g_col, dtype=np.float32)[None, None, :] * 0.75
+        for li in range(layers - 1, -1, -1):
+            far = li / float(layers - 1)  # 0 = nearest, 1 = furthest
+            big = _fractal_noise(width, 32, rng, octaves=2, base_cells=4 + li, persistence=0.5)[16]
+            # Ridged detail (1 - |2n-1|) is what makes a skyline read as sharp peaks instead of dunes.
+            jag = _fractal_noise(width, 32, rng, octaves=3, base_cells=14 + li * 8, persistence=0.55)[16]
+            detail = (1.0 - np.abs(jag * 2.0 - 1.0)) ** 1.8
+            profile = big * 0.72 + detail * 0.28
+            profile = cv2.GaussianBlur(profile.reshape(1, -1), (7, 1), 0)[0]
+            profile = (profile - profile.min()) / max(1e-5, profile.max() - profile.min())
+
+            base_y = horizon_y - 0.005 - far * 0.075
+            amp = 0.13 + (1.0 - far) * 0.17
+            crest = np.clip((base_y - profile * amp) * height, height * 0.03, horizon + 2)
+
+            # Rock colour with aerial perspective toward neutral blue-grey haze.
+            aerial = float(far ** 1.25 * 0.62)
+            haze = np.array((168, 186, 210), dtype=np.float32)
+            # Daytime alpine rock is mid-tone, not near-black: only the shaded faces go dark.
+            rock = np.array((62, 74, 98) if theme != "snow" else (86, 100, 128), dtype=np.float32)
+            rock = rock * (1 - aerial) + haze * aerial
+
+            mask = (ys >= crest[None, :]).astype(np.float32)[:, :, None]
+
+            # Shading is a function of absolute height in frame (light near the horizon, darker toward the
+            # foreground) plus large-scale face lighting from the ridge's *blurred* horizontal slope.
+            # Shading keyed to each column's own crest produces thin vertical stripes along a jagged
+            # skyline, which is exactly what a mountain must not look like.
+            depth_abs = np.clip((ys - height * 0.06) / max(1.0, height * 0.5), 0.0, 1.0)
+            ramp = (1.14 - 0.46 * depth_abs ** 0.9)[:, :, None]
+
+            # Light gathers just under the crest line (that band is what makes the ridge look lit from
+            # behind) and falls away with depth. NOTE: never light a ridge as a function of x alone — a
+            # column-constant shade is a vertical stripe, which is the fastest way to ruin a mountain.
+            depth_in = np.clip((ys - crest[None, :]) / max(1.0, height * 0.26), 0.0, 1.0)
+            crest_light = np.exp(-depth_in ** 1.4 * 2.2)[:, :, None]
+
+            # Rock texture: fine 2D fractal detail so the slope is not a smooth gradient (which bands).
+            tex = _fractal_noise(width, height, rng, octaves=4, base_cells=10 + li * 3, persistence=0.55)
+            tex = cv2.GaussianBlur(tex, (0, 0), 1.4)[:, :, None]
+            body = (
+                rock[None, None, :]
+                * ramp
+                * (0.86 + 0.22 * tex)
+                * (0.86 + 0.34 * crest_light)
+            )
+            plate = plate * (1 - mask) + body * mask
+
+            # Snow cap: only the top slice of that ridge, and never the whole layer.
+            span = float(crest.max() - crest.min())
+            if theme == "snow" or span > height * 0.10:
+                # Per-column snow line a fixed depth below each crest: the cap hugs the skyline and is
+                # always visible regardless of how jagged that particular ridge happens to be.
+                snow_line = crest + height * (0.016 if theme != "snow" else 0.048)
+                cap = ((ys >= crest[None, :]) & (ys <= snow_line[None, :])).astype(np.float32)[:, :, None]
+                # Break the cap edge up so it follows the rock, not a horizontal ruler line.
+                # Break the cap's lower edge up so it follows the rock instead of reading as a ribbon.
+                cap *= np.clip((detail[None, :, None] - 0.15) * 1.7, 0.0, 1.0)
+                cap = np.clip(cap, 0, 1) * 0.95
+                snow_col = np.array((246, 250, 255), dtype=np.float32) * (1 - aerial * 0.5) \
+                    + np.array((186, 202, 226), dtype=np.float32) * (aerial * 0.5)
+                plate = plate * (1 - cap) + snow_col[None, None, :] * cap
+
+            # Mist pooling at the base of distant ridges separates the layers (soft, follows the crest).
+            if far > 0.2:
+                band_center = horizon_y - 0.02 + (1.0 - far) * 0.05
+                fmask = np.exp(-((yy_f - band_center) ** 2) / (2 * 0.035 ** 2))
+                fmask = np.broadcast_to(fmask, (height, width)).astype(np.float32)
+                fmask = cv2.GaussianBlur(fmask, (0, 0), max(2.0, height * 0.012))
+                fmask = (fmask * (0.20 * far))[:, :, None]
+                plate = plate * (1 - fmask) + np.array((212, 220, 235), dtype=np.float32)[None, None, :] * fmask
+
+            # Sunlit rim along the crest line.
+            rim = np.zeros((height, width), dtype=np.float32)
+            pts = np.stack([xs, crest], axis=1).astype(np.int32)
+            cv2.polylines(rim, [pts.reshape(-1, 1, 2)], False, 1.0, max(1, int(height * 0.0022)),
+                          lineType=cv2.LINE_AA)
+            rim = cv2.GaussianBlur(rim, (0, 0), max(0.8, height * 0.0015))[:, :, None]
+            rim_col = np.array((255, 228, 190) if not is_night else (170, 196, 255), dtype=np.float32)
+            plate = np.clip(plate + rim * rim_col[None, None, :] * 0.34, 0, 255)
+
+        # Foreground slope the subject stands on.
+        ground_y = int(height * 0.82)
+        slope = np.linspace(0.0, 1.0, height - ground_y, dtype=np.float32)[:, None]
+        g_col = np.array((206, 218, 236) if theme == "snow" else (52, 66, 62), dtype=np.float32)
+        g_noise = _fractal_noise(width, height - ground_y, rng, octaves=4, base_cells=22)
+        ground = g_col[None, None, :] * (0.78 + 0.26 * slope[:, :, None]) + (g_noise[:, :, None] - 0.5) * 18
+        plate[ground_y:] = ground.astype(np.float32)
 
     elif theme == "desert":
         dune = _fractal_noise(width, height, rng, octaves=5, base_cells=5, persistence=0.6)
@@ -499,13 +736,38 @@ def build_cinematic_plate(
         blades = _fractal_noise(width, height, rng, octaves=3, base_cells=26)
         ground += (blades[:, :, None] - 0.5) * np.array([18, 24, 12], dtype=np.float32)[None, None, :]
         plate = plate * (1 - mask_ground[:, :, None]) + ground * mask_ground[:, :, None]
-        # Tree-line / structural silhouettes on the horizon
-        for tx in range(int(width * 0.04), int(width * 0.97), max(40, width // 12)):
-            th = int(rng.integers(int(height * 0.14), int(height * 0.30)))
-            tw = int(rng.integers(int(width * 0.012), int(width * 0.03)))
-            col = (36, 48, 40) if not is_night else (16, 22, 24)
-            cv2.rectangle(plate, (tx, horizon - th), (tx + tw, horizon), col, -1)
-            cv2.circle(plate, (tx + tw // 2, horizon - th), int(tw * 2.4), col, -1, lineType=cv2.LINE_AA)
+        # Tree-line on the horizon. Conifers read as a forest; lollipop trees read as placeholder art.
+        # Distant ranks are hazier and smaller, giving the treeline real depth.
+        for rank in range(2):
+            depth_rank = 1 - rank * 0.55
+            step = max(16, int(width / (46 * depth_rank)))
+            base_h = height * (0.10 + 0.11 * depth_rank)
+            for tx in range(-step, width + step, step):
+                jitter = int(rng.integers(0, step))
+                x = tx + jitter
+                th = int(base_h * (0.65 + 0.55 * rng.random()))
+                tw = max(4, int(step * (0.55 + 0.35 * rng.random())))
+                base_y = horizon + int(rng.integers(-2, 6))
+                haze = 0.45 if rank else 0.0
+                col = np.array((34, 46, 40) if not is_night else (14, 20, 26), dtype=np.float32)
+                col = col * (1 - haze) + np.array(sky_bot, dtype=np.float32) * haze * 0.7
+                col_u8 = tuple(int(v) for v in np.clip(col, 0, 255))
+                # Trunk
+                cv2.line(plate, (x, base_y), (x, base_y - th // 3), col_u8, max(2, tw // 4))
+                # Three stacked conifer tiers
+                for tier in range(3):
+                    tier_y = base_y - int(th * (0.22 + 0.26 * tier))
+                    tier_w = int(tw * (1.0 - 0.24 * tier))
+                    cv2.fillPoly(
+                        plate,
+                        [np.array([
+                            (x - tier_w, tier_y),
+                            (x + tier_w, tier_y),
+                            (x, tier_y - int(th * 0.42)),
+                        ], dtype=np.int32)],
+                        col_u8,
+                        lineType=cv2.LINE_AA,
+                    )
         if theme in ("classroom", "laboratory", "home"):
             # Interior perspective: wall, window light, floor
             wall_y = int(height * 0.68)
@@ -524,7 +786,10 @@ def build_cinematic_plate(
             )
             plate = np.clip(
                 np.asarray(
-                    Image.alpha_composite(Image.fromarray(plate.astype(np.uint8)).convert("RGBA"), shaft.filter(ImageFilter.GaussianBlur(9))),
+                    Image.alpha_composite(
+                        Image.fromarray(np.clip(plate, 0, 255).astype(np.uint8)).convert("RGBA"),
+                        shaft.filter(ImageFilter.GaussianBlur(9)),
+                    ),
                     dtype=np.float32,
                 )[:, :, :3],
                 0,
@@ -549,27 +814,16 @@ def build_cinematic_plate(
     else:
         plate = sky.copy()
 
-    # --- Volumetric god-rays from the sun --------------------------------
+    # --- Atmospheric light spill -------------------------------------------------------------
+    # A broad, soft veil of light around the sun (screen-blended). Deliberately smooth: hard radial
+    # polygons read as a striped curtain, which is the classic tell of procedural "god rays".
     if not is_night:
-        rays = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-        rd = ImageDraw.Draw(rays)
-        sx_px, sy_px = int(width * sun_x), int(height * sun_y)
-        for i in range(16):
-            ang = math.radians(18 + i * 10.5)
-            length = math.hypot(width, height)
-            rd.polygon(
-                [
-                    (sx_px, sy_px),
-                    (sx_px + int(math.cos(ang - 0.045) * length), sy_px + int(math.sin(ang - 0.045) * length)),
-                    (sx_px + int(math.cos(ang + 0.045) * length), sy_px + int(math.sin(ang + 0.045) * length)),
-                ],
-                fill=(255, 236, 196, 12 if is_sunset else 9),
-            )
-        rays = rays.filter(ImageFilter.GaussianBlur(max(3, width // 150)))
+        veil = np.zeros((height, width), dtype=np.float32)
+        d = np.sqrt(((xx_n - sun_x) * 1.0) ** 2 + ((yy_n - sun_y) * 0.80) ** 2)
+        veil += np.exp(-(d ** 2) / (2 * (0.16 if is_sunset else 0.12) ** 2)) * (0.16 if is_sunset else 0.10)
+        veil = cv2.GaussianBlur(veil, (0, 0), max(2.0, width * 0.01))
         plate = np.clip(
-            np.asarray(Image.alpha_composite(Image.fromarray(plate.astype(np.uint8)).convert("RGBA"), rays), dtype=np.float32)[:, :, :3],
-            0,
-            255,
+            plate + veil[:, :, None] * np.array([255, 224, 186], dtype=np.float32)[None, None, :], 0, 255
         )
 
     # --- Subjects with rim lighting --------------------------------------
@@ -606,7 +860,7 @@ def build_cinematic_plate(
         )
         plate = np.asarray(
             Image.alpha_composite(
-                Image.fromarray(plate.astype(np.uint8)).convert("RGBA"),
+                Image.fromarray(np.clip(plate, 0, 255).astype(np.uint8)).convert("RGBA"),
                 shadow.filter(ImageFilter.GaussianBlur(max(2, subj_h // 22))),
             ),
             dtype=np.float32,
@@ -615,11 +869,14 @@ def build_cinematic_plate(
     # --- Cinematic post: bloom, depth of field, ACES-ish grade ------------
     f = plate.astype(np.float32)
     bright = np.clip(f - 205.0, 0, 255)
-    bloom = cv2.GaussianBlur(bright, (0, 0), max(2.0, width * 0.008))
-    f = np.clip(f + bloom * 0.42, 0, 255)
+    bloom = cv2.GaussianBlur(bright, (0, 0), max(1.5, width * 0.006))
+    f = np.clip(f + bloom * 0.30, 0, 255)
 
-    depth_est = _compute_pseudo_depth_map(np.clip(f, 0, 255).astype(np.uint8))
-    f = _blur_depth(np.clip(f, 0, 255).astype(np.uint8), depth_est, focus=0.55, amount=0.30).astype(np.float32)
+    # Depth of field: focus on the mid-ground, let the far horizon soften slightly. Geometric, not
+    # luminance-based, so the water/terrain texture is never smeared into mush.
+    depth_est = _landscape_depth(height, width, horizon_y)
+    focus = 0.55
+    f = _blur_depth(np.clip(f, 0, 255).astype(np.uint8), depth_est, focus=focus, amount=0.20).astype(np.float32)
 
     # ACES-style filmic tone curve
     x = np.clip(f / 255.0, 0, 1)
@@ -634,12 +891,23 @@ def build_cinematic_plate(
     # Saturation lift (cinematic colour pop)
     hsv = cv2.cvtColor(np.clip(f, 0, 255).astype(np.uint8), cv2.COLOR_RGB2HSV).astype(np.float32)
     hsv[:, :, 1] = np.clip(hsv[:, :, 1] * 1.18, 0, 255)
-    f = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2RGB).astype(np.float32)
+    f = cv2.cvtColor(np.clip(hsv, 0, 255).astype(np.uint8), cv2.COLOR_HSV2RGB).astype(np.float32)
 
+    # Dither: a sub-LSB noise floor stops the smooth sky/rock gradients from banding once the contrast
+    # curve and unsharp mask below stretch them.
+    dither = np.random.default_rng(1234).normal(0.0, 1.1, (height, width, 3)).astype(np.float32)
+    f = np.clip(f + dither, 0, 255)
+
+    # Local contrast (unsharp mask) before the S-curve: the procedural plate is soft by nature, and this
+    # restores a crisp "photographic" bite without adding noise.
+    soft = cv2.GaussianBlur(np.clip(f, 0, 255).astype(np.uint8), (0, 0), max(1.2, width * 0.0016))
+    f = np.clip(f + (f - soft.astype(np.float32)) * 0.55, 0, 255)
     # Slight contrast S-curve
-    f = np.clip((f / 255.0 - 0.5) * 1.22 + 0.5, 0, 1) * 255.0
+    f = np.clip((f / 255.0 - 0.5) * 1.30 + 0.5, 0, 1) * 255.0
     f = np.clip(f * 0.96 + 4, 0, 255)
-    return f.astype(np.uint8)
+    # Always clip immediately before the uint8 cast: a negative float wraps to a bright colour (which is
+    # how a dark forest floor ended up speckled with pure-red "gravel").
+    return np.clip(f, 0, 255).astype(np.uint8)
 
 
 def _build_bokeh_overlay(width: int, height: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
