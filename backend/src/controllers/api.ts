@@ -188,7 +188,21 @@ export function createApiRouter(deps: {
 
   router.post('/projects/generate-story', async (req: Request, res: Response) => {
     try {
-      const plan = await worker.postJson<Record<string, any>>('/story/plan', req.body, 90000);
+      // Forward only the fields the worker's StoryRequestModel accepts (extra keys are rejected by Pydantic v2).
+      const body = req.body || {};
+      const payload = {
+        prompt: String(body.prompt || ''),
+        duration: Number(body.duration) || 60,
+        category: String(body.category || '2d-cartoon'),
+        style: String(body.style || '2d-cartoon'),
+        resolution: String(body.resolution || '1280x720'),
+        aspectRatio: String(body.aspectRatio || '16:9'),
+        fps: Number(body.fps) || 24,
+        qualityProfile: String(body.qualityProfile || 'balanced'),
+        engineId: body.engineId ? String(body.engineId) : undefined,
+        projectId: body.projectId ? String(body.projectId) : undefined,
+      };
+      const plan = await worker.postJson<Record<string, any>>('/story/plan', payload, 90000);
       const saved = db.upsertProjectFromPlan(plan, 'storyboard-ready');
       res.status(201).json(saved);
     } catch (err: any) {

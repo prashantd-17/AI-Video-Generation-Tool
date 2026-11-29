@@ -3,7 +3,7 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { StudioApiService } from '../../core/studio-api.service';
-import { EngineInfo, VIDEO_CATEGORIES } from '../../core/models';
+import { EngineInfo, VIDEO_CATEGORIES, VISUAL_STYLES } from '../../core/models';
 
 @Component({
   selector: 'app-create-video',
@@ -59,13 +59,11 @@ import { EngineInfo, VIDEO_CATEGORIES } from '../../core/models';
               <input type="number" min="5" max="3600" [(ngModel)]="form.duration" />
             </div>
             <div class="field">
-              <label>Visual Style</label>
+              <label>Visual Style (drives the renderer)</label>
               <select [(ngModel)]="form.style">
-                <option value="2d-cartoon">2D Cartoon Skeletal Rig</option>
-                <option value="anime">Anime Cel-Shaded</option>
-                <option value="explainer">Clean Motion Infographic</option>
-                <option value="cinematic">Cinematic 2.5D Parallax</option>
-                <option value="3d-stylized">3D Stylized</option>
+                @for (st of styles; track st.id) {
+                  <option [value]="st.id">{{ st.label }}</option>
+                }
               </select>
             </div>
           </div>
@@ -142,6 +140,7 @@ export class CreateVideoComponent implements OnInit {
   private readonly router = inject(Router);
 
   readonly categories = VIDEO_CATEGORIES;
+  readonly styles = VISUAL_STYLES;
   readonly engines = signal<EngineInfo[]>([]);
   readonly busy = signal(false);
   readonly errorMsg = signal('');
@@ -203,12 +202,10 @@ export class CreateVideoComponent implements OnInit {
   }
 
   onCategoryChange(catId: string): void {
-    if (catId === 'educational' || catId === 'explainer' || catId === 'presentation') {
-      this.form.style = 'explainer';
-    } else if (catId === 'cinematic' || catId === 'image-to-video') {
-      this.form.style = 'cinematic';
-    } else {
-      this.form.style = '2d-cartoon';
+    const cat = this.categories.find((c) => c.id === catId);
+    if (cat) {
+      this.form.style = cat.defaultStyle;
+      this.form.engineId = '';
     }
   }
 

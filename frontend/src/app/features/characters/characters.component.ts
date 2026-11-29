@@ -2,7 +2,7 @@ import { Component, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { StudioApiService } from '../../core/studio-api.service';
-import { CharacterModel } from '../../core/models';
+import { ACCESSORIES, CharacterModel, SPECIES_RIGS } from '../../core/models';
 
 @Component({
   selector: 'app-characters',
@@ -53,12 +53,9 @@ import { CharacterModel } from '../../core/models';
             <div class="field">
               <label>Species Rig</label>
               <select [(ngModel)]="editing.appearance.species">
-                <option value="human">Human (Articulated Biped)</option>
-                <option value="cat">Cat (Ears, Whiskers & Tail)</option>
-                <option value="bird">Songbird (Flapping Wings & Beak)</option>
-                <option value="owl">Owl (Spectacles & Feathers)</option>
-                <option value="rabbit">Rabbit (Expressive Long Ears)</option>
-                <option value="dog">Dog (Friendly Companion)</option>
+                @for (sp of speciesRigs; track sp.id) {
+                  <option [value]="sp.id">{{ sp.label }}</option>
+                }
               </select>
             </div>
           </div>
@@ -87,12 +84,9 @@ import { CharacterModel } from '../../core/models';
             <div class="field">
               <label>Accessory</label>
               <select [(ngModel)]="editing.appearance.accessory">
-                <option value="none">None</option>
-                <option value="glasses">Glasses</option>
-                <option value="backpack">Adventure Backpack</option>
-                <option value="bowtie">Bowtie</option>
-                <option value="scarf">Cozy Scarf</option>
-                <option value="hat">Cap / Hat</option>
+                @for (acc of accessories; track acc.id) {
+                  <option [value]="acc.id">{{ acc.label }}</option>
+                }
               </select>
             </div>
             <div class="field">
@@ -126,6 +120,8 @@ export class CharactersComponent implements OnInit {
 
   readonly characters = signal<CharacterModel[]>([]);
   readonly voices = signal<any[]>([]);
+  readonly speciesRigs = SPECIES_RIGS;
+  readonly accessories = ACCESSORIES;
   readonly previewAudioUrl = signal<string>('');
 
   editing: CharacterModel = this.blankCharacter();

@@ -12,7 +12,9 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from workers.audio.tts_engine import list_available_voices, synthesize_speech_with_visemes
-from workers.blender_3d.renderer import render_blender_3d_scene, resolve_blender_binary
+from workers.anime.renderer import render_anime_scene
+from workers.blender_3d.adapter import find_blender_binary, get_blender_version, render_blender_3d_scene
+from workers.blender_3d.renderer import resolve_blender_binary
 from workers.cartoon_2d.renderer import (
     load_character_library,
     render_cartoon_scene,
@@ -44,6 +46,7 @@ from workers.video_ai.comfy_adapter import (
     render_comfyui_diffusion_scene,
     validate_ai_diffusion_hardware,
 )
+from workers.video_ai.realistic_renderer import render_realistic_scene
 
 logger = get_logger("workers.server")
 
@@ -127,60 +130,96 @@ def get_engines_status_catalog() -> list[dict[str, Any]]:
         },
         {
             "id": "anime-ai",
-            "name": "Anime Video Generation Engine (ComfyUI / AnimateDiff)",
+            "name": "Anime Cel-Shaded Animation Engine",
             "category": "anime",
-            "installed": bool(comfy["available"]),
-            "available": bool(comfy["available"] and len(comfy["checkpoints"]) > 0),
-            "hardwareCompatible": vram_mb >= 3800 or ram_mb >= 12000,
-            "requiredVramMb": 4096,
-            "requiredRamMb": 12288,
-            "supportedResolutions": ["512x512", "512x288", "768x432"],
-            "supportedMethods": ["comfyui-animatediff", "scene-based-stitching", "anime-checkpoint"],
-            "limitations": [
-                "Requires local ComfyUI server on 127.0.0.1:8188 with an anime checkpoint.",
-                "On 4 GB VRAM, generates short 512px clips sequentially.",
+            "installed": ffmpeg_ok,
+            "available": ffmpeg_ok,
+            "hardwareCompatible": True,
+            "requiredVramMb": 0,
+            "requiredRamMb": 2048,
+            "supportedResolutions": ["854x480", "1280x720", "1920x1080", "720x1280"],
+            "supportedMethods": [
+                "built-in-anime-cel-shader", "layered-anime-iris", "manga-speedlines", "sakura-particles",
+                "widescreen-letterbox-bloom", "comfyui-animatediff-optional",
             ],
-            "status": "ready" if (comfy["available"] and comfy["checkpoints"]) else "unavailable",
-            "reason": (
-                f"Connected to ComfyUI ({len(comfy['checkpoints'])} checkpoints)"
+            "accelerator": (
+                f"ComfyUI AnimateDiff connected ({len(comfy['checkpoints'])} checkpoints)"
                 if (comfy["available"] and comfy["checkpoints"])
-                else f"ComfyUI not running at {comfy['endpoint']} (or no checkpoints installed)"
+                else f"Built-in renderer active (ComfyUI not running at {comfy['endpoint']})"
+            ),
+            "limitations": [
+                "Built-in renderer uses procedural cel-shaded vector animation; full diffusion AnimeDiff needs local ComfyUI.",
+            ],
+            "status": "ready" if ffmpeg_ok else "missing-ffmpeg",
+            "reason": (
+                "Ready (Built-in Anime Cel-Shading, Speedline & Bloom engine"
+                + (", ComfyUI upgrade available)" if (comfy["available"] and comfy["checkpoints"]) else ")")
+                if ffmpeg_ok
+                else "FFmpeg binary missing"
             ),
         },
         {
             "id": "blender-3d",
-            "name": "Blender 3D Animation Engine (Headless bpy)",
+            "name": "3D Animation Engine (Software 3D + Optional Blender)",
             "category": "3d-cartoon",
-            "installed": bool(blender_bin),
-            "available": bool(blender_bin and ffmpeg_ok),
-            "hardwareCompatible": ram_mb >= 3500,
-            "requiredVramMb": 1024,
-            "requiredRamMb": 4096,
-            "supportedResolutions": ["854x480", "1280x720", "1920x1080"],
-            "supportedMethods": ["blender-python-api", "procedural-3d-scene", "eevee-workbench-render"],
-            "limitations": ["Requires local Blender 3.6+/4.x installation (`blender` in PATH or BLENDER_PATH)."],
-            "status": "ready" if blender_bin else "unavailable",
-            "reason": f"Blender detected at {blender_bin}" if blender_bin else "Blender executable not installed on this machine",
+            "installed": ffmpeg_ok,
+            "available": ffmpeg_ok,
+            "hardwareCompatible": True,
+            "requiredVramMb": 0,
+            "requiredRamMb": 2048,
+            "supportedResolutions": ["854x480", "1280x720", "1920x1080", "1080x1080"],
+            "supportedMethods": [
+                "built-in-software-3d", "perspective-projection", "phong-directional-lighting",
+                "depth-sorted-meshes", "projected-ground-shadows", "orbiting-3d-camera", "blender-eevee-optional",
+            ],
+            "accelerator": (
+                f"Blender detected: {get_blender_version() or blender_bin}" if blender_bin else "Built-in software 3D renderer active (Blender not installed)"
+            ),
+            "limitations": [
+                "Built-in renderer is a real-time software 3D projection engine; installing Blender 3.6+/4.x enables Eevee path-traced shading.",
+            ],
+            "status": "ready" if ffmpeg_ok else "missing-ffmpeg",
+            "reason": (
+                "Ready (Built-in Software 3D Perspective & Phong Lighting engine"
+                + (f"; headless Blender available at {blender_bin})" if blender_bin else ")")
+                if ffmpeg_ok
+                else "FFmpeg binary missing"
+            ),
         },
         {
             "id": "realistic-ai",
-            "name": "Realistic AI Video Diffusion Engine (Hardware-Gated)",
+            "name": "Cinematic Realistic Video Engine (Procedural + Optional Diffusion)",
             "category": "realistic-ai",
-            "installed": bool(comfy["available"]),
-            "available": bool(realistic_val["compatible"]),
-            "hardwareCompatible": vram_mb >= 6000 or ram_mb >= 16000,
-            "requiredVramMb": 6144,
-            "requiredRamMb": 16384,
-            "supportedResolutions": ["512x320", "768x432"],
-            "supportedMethods": ["comfyui-video-diffusion", "quantized-lowvram-workflow"],
-            "limitations": [
-                "Realistic diffusion models exceed 4 GB VRAM unless quantized GGUF + >=16 GB system RAM is available.",
-                "Never uses paid cloud fallbacks.",
+            "installed": ffmpeg_ok,
+            "available": ffmpeg_ok,
+            "hardwareCompatible": True,
+            "requiredVramMb": 0,
+            "requiredRamMb": 2048,
+            "supportedResolutions": ["854x480", "1280x720", "1920x1080", "1280x720"],
+            "supportedMethods": [
+                "built-in-cinematic-renderer", "rayleigh-atmosphere", "volumetric-god-rays",
+                "animated-water-specular", "procedural-cityscape-nebula", "depth-of-field-bokeh",
+                "35mm-film-grain-aces-grade", "comfyui-diffusion-optional",
             ],
-            "status": "ready" if realistic_val["compatible"] else "incompatible" if vram_mb < 6000 and ram_mb < 16000 else "unavailable",
-            "reason": realistic_val.get("reason", "Ready"),
+            "accelerator": (
+                f"ComfyUI diffusion connected ({len(comfy['checkpoints'])} checkpoints)"
+                if (comfy["available"] and comfy["checkpoints"])
+                else f"Built-in cinematic renderer active (ComfyUI offline at {comfy['endpoint']})"
+            ),
+            "limitations": [
+                "Built-in renderer produces photoreal-styled procedural cinematography (sky, terrain, water, city, space, volumetrics) on any CPU; photoreal diffusion video requires local ComfyUI with >=6 GB VRAM.",
+            ],
+            "status": "ready" if ffmpeg_ok else "missing-ffmpeg",
+            "reason": (
+                "Ready (Built-in Cinematic Procedural Volumetric renderer"
+                + ("; ComfyUI diffusion upgrade available)" if (comfy["available"] and comfy["checkpoints"]) else ")")
+                if ffmpeg_ok
+                else "FFmpeg binary missing"
+            ),
         },
     ]
+
+
 
 
 def execute_render_pipeline(
@@ -195,13 +234,15 @@ def execute_render_pipeline(
     plan = req.plan
     engine_id = plan.project.engineId
 
-    # Verify engine availability honestly before starting
+    # Verify engine availability honestly before starting (the Node queue also validates first).
     catalog = {e["id"]: e for e in get_engines_status_catalog()}
     eng_info = catalog.get(engine_id)
     if not eng_info:
         raise ValueError(f"Unknown engine '{engine_id}'.")
     if not eng_info["available"]:
         raise RuntimeError(f"Engine '{engine_id}' is unavailable: {eng_info['reason']}")
+    if not plan.scenes:
+        raise ValueError("Project plan contains zero scenes to render.")
 
     project_dir = PROJECTS_DIR / plan.project.projectId
     work_dir = project_dir / "renders" / job_id
@@ -266,7 +307,10 @@ def execute_render_pipeline(
                 scene_work_dir=s_dir,
                 output_clip_path=clip_path,
                 thumbnail_path=thumb_path,
-                anime_stylized=(plan.project.style == "anime"),
+                anime_stylized=(
+                    plan.project.style in ("anime", "anime-cel")
+                    or plan.project.category == "anime"
+                ),
                 cancel_check=_is_cancelled,
             )
         elif engine_id == "explainer-2d":
@@ -306,14 +350,22 @@ def execute_render_pipeline(
                 thumbnail_path=thumb_path,
                 cancel_check=_is_cancelled,
             )
-        elif engine_id in ("anime-ai", "realistic-ai"):
-            res = render_comfyui_diffusion_scene(
+        elif engine_id == "anime-ai":
+            res = render_anime_scene(
                 plan=plan,
                 scene=scene,
                 scene_work_dir=s_dir,
                 output_clip_path=clip_path,
                 thumbnail_path=thumb_path,
-                mode="anime" if engine_id == "anime-ai" else "realistic",
+                cancel_check=_is_cancelled,
+            )
+        elif engine_id == "realistic-ai":
+            res = render_realistic_scene(
+                plan=plan,
+                scene=scene,
+                scene_work_dir=s_dir,
+                output_clip_path=clip_path,
+                thumbnail_path=thumb_path,
                 cancel_check=_is_cancelled,
             )
         else:

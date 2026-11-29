@@ -201,9 +201,9 @@ export class EngineRegistry {
       { id: 'explainer-2d', name: 'Explainer & Educational Motion-Graphics Engine', category: 'explainer', fallback: 'cartoon-2d' },
       { id: 'talking-avatar', name: 'Talking Characters & Avatars Engine', category: 'talking-avatar', fallback: 'cartoon-2d' },
       { id: 'image-to-video', name: 'Image-to-Video 2.5D Parallax Engine', category: 'image-to-video', fallback: 'cartoon-2d' },
-      { id: 'anime-ai', name: 'Anime Video Generation Engine (ComfyUI)', category: 'anime', fallback: 'cartoon-2d' },
-      { id: 'blender-3d', name: 'Blender 3D Animation Engine', category: '3d-cartoon', fallback: 'cartoon-2d' },
-      { id: 'realistic-ai', name: 'Realistic AI Video Diffusion Engine', category: 'realistic-ai', fallback: 'image-to-video' },
+      { id: 'anime-ai', name: 'Anime Cel-Shaded Animation Engine', category: 'anime', fallback: 'cartoon-2d' },
+      { id: 'blender-3d', name: '3D Animation Engine (Software 3D + Optional Blender)', category: '3d-cartoon', fallback: 'cartoon-2d' },
+      { id: 'realistic-ai', name: 'Cinematic Realistic Video Engine', category: 'realistic-ai', fallback: 'image-to-video' },
     ];
 
     const fetcher: CatalogFetcher = () => this.fetchRawCatalog();
