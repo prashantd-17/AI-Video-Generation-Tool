@@ -1,0 +1,60 @@
+{
+  "version": "1.0.0",
+  "supportedCategories": [
+    "2d-cartoon", "anime", "3d-cartoon", "3d-realistic", "realistic-ai",
+    "educational", "explainer", "storytelling", "kids-stories", "talking-avatar",
+    "promotional", "motion-graphics", "cinematic", "presentation",
+    "image-to-video", "text-to-video", "music-visualization"
+  ],
+  "engines": [
+    {
+      "id": "cartoon-2d",
+      "name": "2D Cartoon Skeletal Animation Engine",
+      "license": "MIT / HPND / LGPL-FFmpeg",
+      "builtin": true,
+      "offlineCapable": true
+    },
+    {
+      "id": "explainer-2d",
+      "name": "Explainer & Educational Motion-Graphics Engine",
+      "license": "MIT",
+      "builtin": true,
+      "offlineCapable": true
+    },
+    {
+      "id": "talking-avatar",
+      "name": "Talking Characters & Avatars Engine",
+      "license": "MIT / GPL-3.0 (eSpeak-NG data)",
+      "builtin": true,
+      "offlineCapable": true
+    },
+    {
+      "id": "image-to-video",
+      "name": "Image-to-Video 2.5D Parallax Engine",
+      "license": "Apache-2.0 (OpenCV) / MIT",
+      "builtin": true,
+      "offlineCapable": true
+    },
+    {
+      "id": "anime-ai",
+      "name": "Anime Video Engine (ComfyUI + AnimateDiff)",
+      "license": "GPL-3.0",
+      "builtin": false,
+      "offlineCapable": true
+    },
+    {
+      "id": "blender-3d",
+      "name": "Blender 3D Animation Engine",
+      "license": "GPL-3.0",
+      "builtin": false,
+      "offlineCapable": true
+    },
+    {
+      "id": "realistic-ai",
+      "name": "Realistic AI Video Diffusion Engine",
+      "license": "GPL-3.0",
+      "builtin": false,
+      "offlineCapable": true
+    }
+  ]
+}
