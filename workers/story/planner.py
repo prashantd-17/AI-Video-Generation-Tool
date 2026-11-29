@@ -90,9 +90,14 @@ def _try_ollama_generation(
     """Query local Ollama (`http://127.0.0.1:11434`) for structured JSON storyboard if running."""
     ollama_url = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
     try:
+        from workers.hardware.detector import fast_tcp_port_open
+
+        if not fast_tcp_port_open(ollama_url, timeout=0.15):
+            return None
+
         import httpx
 
-        with httpx.Client(timeout=2.0) as probe:
+        with httpx.Client(timeout=1.5) as probe:
             tags_resp = probe.get(f"{ollama_url}/api/tags")
             if tags_resp.status_code >= 400:
                 return None

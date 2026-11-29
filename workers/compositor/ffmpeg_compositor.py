@@ -71,6 +71,7 @@ def encode_frames_to_scene_mp4(
     cmd: list[str] = [
         ffmpeg_bin,
         "-y",
+        "-loglevel", "error",
         "-f", "rawvideo",
         "-vcodec", "rawvideo",
         "-pix_fmt", "rgb24",
@@ -154,7 +155,8 @@ def concat_scene_clips_to_master(
     concat_list = output_mp4.parent / f"{output_mp4.stem}_concat.txt"
     list_lines = []
     for clip in valid_clips:
-        escaped = str(clip).replace("'", "'\\''")
+        # Use forward slashes for cross-platform FFmpeg concat demuxer compatibility on Windows & Linux
+        escaped = clip.as_posix().replace("'", "'\\''")
         list_lines.append(f"file '{escaped}'")
     concat_list.write_text("\n".join(list_lines) + "\n", encoding="utf-8")
 

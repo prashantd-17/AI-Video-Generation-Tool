@@ -61,6 +61,49 @@ _PHONEME_TO_VISEME: dict[str, str] = {
 }
 
 
+def _synthesize_windows_sapi(text: str, output_wav: Path, vp: VoiceProfile) -> Optional[dict[str, Any]]:
+    """Native Windows offline TTS fallback via SAPI.SpVoice when Piper ONNX / eSpeak DLL is not loaded."""
+    import os
+    import platform
+    import subprocess
+
+    if platform.system() != "Windows":
+        return None
+    txt_file = output_wav.with_suffix(".sapi.txt")
+    try:
+        txt_file.write_text(text, encoding="utf-8")
+        sapi_rate = max(-5, min(5, int(round((vp.rate - 165) / 20))))
+        ps_cmd = (
+            "$ErrorActionPreference='Stop'; "
+            "Add-Type -AssemblyName System.Speech; "
+            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+            f"$s.Rate = {sapi_rate}; "
+            "$s.SetOutputToWaveFile($env:SAPI_WAV); "
+            "$txt = [System.IO.File]::ReadAllText($env:SAPI_TXT, [System.Text.Encoding]::UTF8); "
+            "$s.Speak($txt); "
+            "$s.Dispose()"
+        )
+        env = {**os.environ, "SAPI_WAV": str(output_wav), "SAPI_TXT": str(txt_file)}
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=25,
+            check=False,
+        )
+        if res.returncode == 0 and output_wav.is_file() and output_wav.stat().st_size > 200:
+            samples, sr = _read_wav(output_wav)
+            dur = len(samples) / float(sr)
+            visemes = extract_envelope_visemes(samples, sr, text)
+            return {"path": str(output_wav), "duration": dur, "sampleRate": sr, "visemes": visemes, "engine": "windows-sapi-offline"}
+    except Exception as exc:
+        logger.warning("Windows SAPI offline synth fallback warning: %s", exc)
+    finally:
+        txt_file.unlink(missing_ok=True)
+    return None
+
+
 def _map_phoneme_to_viseme(ph: str) -> str:
     cleaned = ph.strip().lstrip("' PrimaryStress ,")
     cleaned = cleaned.replace("'", "").replace(",", "")
@@ -265,7 +308,12 @@ def synthesize_speech_with_visemes(
                     "engine": "espeak-ng-dsp",
                 }
 
-    # 3. Ultimate Formant Synth Fallback (if shared library unavailable on exotic OS)
+    # 3. Native Windows SAPI Offline Speech Fallback (when running on Windows without Piper ONNX / eSpeak DLL)
+    sapi_res = _synthesize_windows_sapi(clean_text, output_wav, vp)
+    if sapi_res is not None:
+        return sapi_res
+
+    # 4. Ultimate Formant Synth Fallback (if shared library unavailable on exotic OS)
     sr = 22050
     est_dur = max(1.2, len(clean_text.split()) * 0.36)
     t = np.linspace(0, est_dur, int(sr * est_dur), endpoint=False)
