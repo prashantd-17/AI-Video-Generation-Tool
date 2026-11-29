@@ -464,7 +464,7 @@ def generate_sfx_event(kind: str = "chime", sample_rate: int = 22050) -> np.ndar
         b, a = signal.butter(2, [300 / (sample_rate * 0.5), 2200 / (sample_rate * 0.5)], btype="band")
         filtered = signal.lfilter(b, a, noise)
         t = np.linspace(0, 1, n, dtype=np.float32)
-        env = np.sin(np.pi * t) ** 1.5
+        env = np.clip(np.sin(np.pi * t), 0.0, None) ** 1.5
         peak = max(1e-4, float(np.max(np.abs(filtered))))
         return ((filtered / peak) * env * 0.22 * 32767).astype(np.int16)
     if "pop" in k or "jump" in k:

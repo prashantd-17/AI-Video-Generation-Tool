@@ -125,7 +125,12 @@ class VoiceProfile(BaseModel):
 
 
 class CharacterAppearance(BaseModel):
-    species: Literal["human", "cat", "bird", "dog", "fox", "rabbit", "owl", "robot"] = "human"
+    species: Literal[
+        "human", "cat", "bird", "dog", "fox", "rabbit", "owl", "robot",
+        "bear", "frog", "fish", "dragon", "dinosaur", "elephant", "lion",
+        "monkey", "penguin", "unicorn", "insect", "sun", "moon", "star",
+        "cloud", "tree", "vehicle", "food", "object",
+    ] = "human"
     skinColor: str = "#F4C29F"
     hairColor: str = "#3B2820"
     hairStyle: Literal["short", "long", "curly", "spiky", "bun", "none", "crest", "ears"] = "short"
@@ -133,7 +138,10 @@ class CharacterAppearance(BaseModel):
     secondaryColor: str = "#1E40AF"
     accentColor: str = "#F59E0B"
     eyeColor: str = "#1F2937"
-    accessory: Literal["none", "glasses", "hat", "scarf", "backpack", "bowtie", "crown", "headphones"] = "none"
+    accessory: Literal[
+        "none", "glasses", "hat", "scarf", "backpack", "bowtie", "crown",
+        "headphones", "cape", "helmet", "badge", "wings",
+    ] = "none"
     scale: float = Field(default=1.0, ge=0.45, le=1.6)
 
 

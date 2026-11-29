@@ -347,6 +347,7 @@ def draw_articulated_character(
         head_r = int(u * (0.58 if anime_stylized else 0.54))
         head_tilt = int(math.sin(t * 2.6) * 3) if is_speaking else 0
         head_cy = shoulder_y - head_r + int(u * 0.06)
+        hx = cx + head_tilt
 
         # Leg swing angles
         swing = 0.0
@@ -360,7 +361,7 @@ def draw_articulated_character(
         shoe_col = darken(sec, 0.55) + (255,)
 
         # Optional animal tail behind torso
-        if species in ("cat", "dog", "fox", "rabbit"):
+        if species in ("cat", "dog", "fox", "rabbit", "lion", "monkey", "dragon", "dinosaur", "bear", "unicorn"):
             wag = math.sin(t * 5.2) * u * 0.24
             if species == "rabbit":
                 draw.ellipse((cx - int(u * 0.42), hip_y - int(u * 0.18), cx - int(u * 0.14), hip_y + int(u * 0.10)), fill=(255, 255, 255, 255), outline=outline, width=2)
@@ -371,6 +372,20 @@ def draw_articulated_character(
                     (cx - int(u * 0.85), hip_y - int(u * 0.72 - wag)),
                 ]
                 draw.line(pts_tail, fill=skin + (255,), width=max(6, int(u * 0.15)), joint="curve")
+                if species == "lion":
+                    draw.ellipse(
+                        (pts_tail[-1][0] - int(u * 0.11), pts_tail[-1][1] - int(u * 0.11),
+                         pts_tail[-1][0] + int(u * 0.11), pts_tail[-1][1] + int(u * 0.11)),
+                        fill=hair + (255,), outline=outline, width=2,
+                    )
+                elif species == "dragon":
+                    for k in range(3):
+                        bx0 = cx - int(u * (0.35 + 0.14 * k))
+                        by0 = hip_y - int(u * (0.30 + 0.11 * k + wag * 0.02))
+                        draw.polygon(
+                            [(bx0 - 5, by0 + 6), (bx0, by0 - int(u * 0.13)), (bx0 + 7, by0 + 4)],
+                            fill=acc + (255,),
+                        )
 
         # Back Backpack accessory
         if app.accessory == "backpack":
@@ -466,6 +481,130 @@ def draw_articulated_character(
             for side in (-1, 1):
                 ex0 = cx + side * int(head_r * 0.78)
                 draw.ellipse((ex0 - int(u * 0.14), head_cy - int(head_r * 0.35), ex0 + int(u * 0.14), head_cy + int(head_r * 0.55)), fill=hair + (255,), outline=outline, width=2)
+        elif species == "bear":
+            for side in (-1, 1):
+                ex0 = cx + side * int(head_r * 0.72)
+                draw.ellipse((ex0 - int(head_r * 0.34), head_cy - int(head_r * 1.10), ex0 + int(head_r * 0.34), head_cy - int(head_r * 0.42)), fill=skin + (255,), outline=outline, width=2)
+                draw.ellipse((ex0 - int(head_r * 0.18), head_cy - int(head_r * 0.95), ex0 + int(head_r * 0.18), head_cy - int(head_r * 0.58)), fill=darken(skin, 0.72) + (255,))
+        elif species == "lion":
+            # Shaggy mane ring behind the head
+            for ang_i in range(14):
+                ang = 2 * math.pi * ang_i / 14
+                mx0 = cx + int(math.cos(ang) * head_r * 0.96)
+                my0 = head_cy + int(math.sin(ang) * head_r * 0.96)
+                draw.ellipse((mx0 - int(u * 0.17), my0 - int(u * 0.17), mx0 + int(u * 0.17), my0 + int(u * 0.17)), fill=hair + (255,), outline=outline, width=1)
+            for side in (-1, 1):
+                ex0 = cx + side * int(head_r * 0.66)
+                draw.ellipse((ex0 - int(head_r * 0.24), head_cy - int(head_r * 1.02), ex0 + int(head_r * 0.24), head_cy - int(head_r * 0.55)), fill=darken(hair, 0.85) + (255,), outline=outline, width=2)
+        elif species == "monkey":
+            for side in (-1, 1):
+                ex0 = cx + side * int(head_r * 0.92)
+                draw.ellipse((ex0 - int(head_r * 0.32), head_cy - int(head_r * 0.55), ex0 + int(head_r * 0.32), head_cy + int(head_r * 0.34)), fill=skin + (255,), outline=outline, width=2)
+                draw.ellipse((ex0 - int(head_r * 0.17), head_cy - int(head_r * 0.30), ex0 + int(head_r * 0.17), head_cy + int(head_r * 0.18)), fill=darken(skin, 0.80) + (255,))
+        elif species == "elephant":
+            for side in (-1, 1):
+                ex0 = cx + side * int(head_r * 0.92)
+                draw.ellipse((ex0 - int(head_r * 0.52), head_cy - int(head_r * 0.62), ex0 + int(head_r * 0.52), head_cy + int(head_r * 0.52)), fill=darken(skin, 0.90) + (255,), outline=outline, width=2)
+            # Curling trunk with gentle sway
+            trunk_sway = math.sin(t * 2.2) * u * 0.05
+            draw.line(
+                [(hx + int(head_r * 0.05), head_cy + int(head_r * 0.45)),
+                 (hx + int(head_r * 0.18) + int(trunk_sway), head_cy + int(head_r * 1.02)),
+                 (hx - int(head_r * 0.10) + int(trunk_sway), head_cy + int(head_r * 1.42))],
+                fill=skin + (255,), width=max(6, int(u * 0.13)), joint="curve",
+            )
+        elif species == "penguin":
+            draw.ellipse((hx - int(head_r * 0.72), head_cy - int(head_r * 0.42), hx + int(head_r * 0.72), head_cy + int(head_r * 0.80)), fill=(248, 250, 252, 255), outline=outline, width=2)
+        elif species == "frog":
+            for side in (-1, 1):
+                ex0 = cx + side * int(head_r * 0.58)
+                draw.ellipse((ex0 - int(head_r * 0.40), head_cy - int(head_r * 1.28), ex0 + int(head_r * 0.40), head_cy - int(head_r * 0.48)), fill=(255, 255, 255, 255), outline=outline, width=2)
+                draw.ellipse((ex0 - int(head_r * 0.18), head_cy - int(head_r * 1.02), ex0 + int(head_r * 0.18), head_cy - int(head_r * 0.66)), fill=eye_col + (255,))
+        elif species == "fish":
+            fin_wag = math.sin(t * 5.5) * head_r * 0.16
+            draw.polygon(
+                [(cx - int(head_r * 0.30), head_cy + int(head_r * 0.20)), (cx - int(head_r * 0.30) - int(u * 0.30), head_cy + int(head_r * 0.05) + int(fin_wag)), (cx - int(head_r * 0.30), head_cy + int(head_r * 0.58))],
+                fill=acc + (235,), outline=outline,
+            )
+            draw.ellipse((cx - int(head_r * 1.02), head_cy - int(head_r * 0.46), cx + int(head_r * 1.02), head_cy + int(head_r * 0.50)), fill=skin + (255,), outline=outline, width=2)
+        elif species in ("dragon", "dinosaur"):
+            spike_col = acc + (255,)
+            for k in (-1, 0, 1):
+                sx0 = hx + int(k * head_r * 0.46)
+                draw.polygon(
+                    [(sx0 - int(head_r * 0.16), head_cy - int(head_r * 0.78)), (sx0, head_cy - int(head_r * (1.42 if k == 0 else 1.18))), (sx0 + int(head_r * 0.16), head_cy - int(head_r * 0.78))],
+                    fill=spike_col, outline=outline,
+                )
+            if species == "dragon":
+                for side in (-1, 1):
+                    draw.polygon(
+                        [(cx + side * int(head_r * 0.55), shoulder_y + int(u * 0.05)),
+                         (cx + side * int(head_r * 1.70), shoulder_y + int(u * 0.24)),
+                         (cx + side * int(head_r * 0.70), shoulder_y + int(u * 0.52))],
+                        fill=sec + (215,), outline=outline,
+                    )
+        elif species == "unicorn":
+            draw.polygon(
+                [(hx - int(head_r * 0.13), head_cy - int(head_r * 0.88)), (hx + int(head_r * 0.03), head_cy - int(head_r * 1.92)), (hx + int(head_r * 0.17), head_cy - int(head_r * 0.86))],
+                fill=(250, 204, 21, 255), outline=outline,
+            )
+            for side in (-1, 1):
+                ex0 = cx + side * int(head_r * 0.70)
+                draw.polygon(
+                    [(ex0 - int(head_r * 0.20), head_cy - int(head_r * 0.62)), (ex0 + side * int(head_r * 0.16), head_cy - int(head_r * 1.18)), (ex0 + int(head_r * 0.20), head_cy - int(head_r * 0.58))],
+                    fill=skin + (255,), outline=outline,
+                )
+        elif species == "insect":
+            ant_sway = int(math.sin(t * 7.0) * 4)
+            for side in (-1, 1):
+                draw.line([(cx + side * int(head_r * 0.28), head_cy - int(head_r * 0.88)), (cx + side * int(head_r * 0.62) + ant_sway, head_cy - int(head_r * 1.55))], fill=outline, width=3)
+                draw.ellipse((cx + side * int(head_r * 0.62) + ant_sway - 5, head_cy - int(head_r * 1.55) - 5, cx + side * int(head_r * 0.62) + ant_sway + 5, head_cy - int(head_r * 1.55) + 5), fill=acc + (255,))
+            # Translucent fluttering wings
+            wing_flap = abs(math.sin(t * 9.5)) * u * 0.30
+            for side in (-1, 1):
+                draw.ellipse(
+                    (cx + side * int(head_r * 0.30), shoulder_y - int(u * 0.10) - int(wing_flap * 0.5),
+                     cx + side * (int(head_r * 0.30) + int(u * 0.62)), shoulder_y + int(u * 0.62)),
+                    fill=(255, 255, 255, 95), outline=(56, 189, 248, 190), width=2,
+                )
+        elif species in ("sun", "moon", "star", "cloud"):
+            glow_col = {"sun": (251, 191, 36), "moon": (226, 232, 240), "star": (165, 180, 252), "cloud": (241, 245, 249)}[species]
+            pulse = int(head_r * (0.34 + 0.05 * math.sin(t * 3.0)))
+            draw.ellipse((hx - head_r - pulse, head_cy - head_r - pulse, hx + head_r + pulse, head_cy + head_r + pulse), fill=glow_col + (55,))
+            if species == "star":
+                for ang_i in range(5):
+                    ang = -math.pi / 2 + 2 * math.pi * ang_i / 5
+                    draw.polygon(
+                        [(hx, head_cy), (hx + int(math.cos(ang - 0.35) * head_r * 1.7), head_cy + int(math.sin(ang - 0.35) * head_r * 1.7)), (hx + int(math.cos(ang + 0.35) * head_r * 1.7), head_cy + int(math.sin(ang + 0.35) * head_r * 1.7))],
+                        fill=glow_col + (120,),
+                    )
+            elif species == "sun":
+                for ang_i in range(8):
+                    ang = 2 * math.pi * ang_i / 8 + t * 0.4
+                    draw.line(
+                        [(hx + int(math.cos(ang) * head_r * 1.15), head_cy + int(math.sin(ang) * head_r * 1.15)),
+                         (hx + int(math.cos(ang) * head_r * 1.58), head_cy + int(math.sin(ang) * head_r * 1.58))],
+                        fill=(250, 204, 21, 225), width=4,
+                    )
+        elif species == "tree":
+            for k in range(5):
+                ang = math.pi + (math.pi * k / 4.0)
+                sway = math.sin(t * 2.4 + k) * head_r * 0.10
+                leaf_x = hx + int(math.cos(ang) * head_r * 0.80) + int(sway)
+                leaf_y = head_cy - int(head_r * 0.55) + int(math.sin(ang) * head_r * 0.55)
+                draw.ellipse((leaf_x - int(head_r * 0.34), leaf_y - int(head_r * 0.34), leaf_x + int(head_r * 0.34), leaf_y + int(head_r * 0.34)), fill=(34, 197, 94, 235), outline=outline, width=1)
+        elif species == "vehicle":
+            draw.rounded_rectangle((cx - int(u * 0.46), hip_y - int(u * 0.40), cx + int(u * 0.46), hip_y + int(u * 0.10)), radius=10, fill=prim + (255,), outline=outline, width=3)
+            for side in (-1, 1):
+                draw.ellipse((cx + side * int(u * 0.26) - int(u * 0.12), hip_y + int(u * 0.02), cx + side * int(u * 0.26) + int(u * 0.12), hip_y + int(u * 0.26)), fill=(30, 41, 59, 255), outline=outline, width=2)
+        elif species == "food":
+            draw.arc((hx - head_r, head_cy - int(head_r * 0.30), hx + head_r, head_cy + int(head_r * 0.90)), start=200, end=340, fill=darken(prim, 0.7) + (255,), width=4)
+
+        elif species == "robot":
+            # Antenna + glowing signal tip
+            ant_sway = int(math.sin(t * 6.0) * 5)
+            draw.line([(cx, head_cy - head_r), (cx + ant_sway, head_cy - head_r - int(u * 0.42))], fill=(148, 163, 184, 255), width=4)
+            draw.ellipse((cx + ant_sway - 7, head_cy - head_r - int(u * 0.42) - 7, cx + ant_sway + 7, head_cy - head_r - int(u * 0.42) + 7), fill=(34, 211, 238, 255), outline=outline, width=2)
 
         # Back hair for long/bun styles
         if species == "human" and app.hairStyle == "long":
@@ -475,21 +614,58 @@ def draw_articulated_character(
             draw.ellipse((cx - head_r - br // 2, head_cy - head_r - br // 2, cx - head_r + int(br * 1.5), head_cy - head_r + int(br * 1.5)), fill=hair + (255,), outline=outline, width=2)
 
         # Head base
-        hx = cx + head_tilt
-        draw.ellipse((hx - head_r, head_cy - head_r, hx + head_r, head_cy + head_r), fill=skin + (255,), outline=outline, width=3)
+        if species == "robot":
+            draw.rounded_rectangle((hx - head_r, head_cy - int(head_r * 0.85), hx + head_r, head_cy + int(head_r * 0.85)), radius=14, fill=(203, 213, 225, 255), outline=outline, width=3)
+            # Glowing LED visor band
+            draw.rounded_rectangle((hx - int(head_r * 0.78), head_cy - int(head_r * 0.32), hx + int(head_r * 0.78), head_cy + int(head_r * 0.16)), radius=8, fill=(15, 23, 42, 245), outline=acc + (220,), width=2)
+        elif anime_stylized and species == "human":
+            # Distinct anime V-chin jawline + cel-shadow rim
+            jaw_pts = [
+                (hx - head_r, head_cy - int(head_r * 0.25)),
+                (hx - int(head_r * 0.82), head_cy + int(head_r * 0.58)),
+                (hx + int(head_r * 0.05), head_cy + int(head_r * 1.04)),
+                (hx + int(head_r * 0.86), head_cy + int(head_r * 0.55)),
+                (hx + head_r, head_cy - int(head_r * 0.25)),
+            ]
+            draw.chord((hx - head_r, head_cy - head_r, hx + head_r, head_cy + int(head_r * 0.55)), start=180, end=360, fill=skin + (255,), outline=outline, width=3)
+            draw.polygon(jaw_pts, fill=skin + (255,), outline=outline)
+            # Cel-shade shadow crescent along left cheek
+            draw.polygon(
+                [(hx - head_r + 3, head_cy - int(head_r * 0.15)), (hx - int(head_r * 0.55), head_cy + int(head_r * 0.50)), (hx - int(head_r * 0.80), head_cy + int(head_r * 0.55))],
+                fill=darken(skin, 0.86) + (185,),
+            )
+        else:
+            draw.ellipse((hx - head_r, head_cy - head_r, hx + head_r, head_cy + head_r), fill=skin + (255,), outline=outline, width=3)
 
         # Hair top for human characters
         if species == "human":
             draw.chord((hx - head_r - 2, head_cy - head_r - 6, hx + head_r + 2, head_cy + int(head_r * 0.35)), start=175, end=5, fill=hair + (255,), outline=outline, width=2)
-            if app.hairStyle == "spiky":
-                for sp in (-18, -4, 10, 22):
-                    draw.polygon([(hx + sp - 8, head_cy - head_r + 4), (hx + sp + 2, head_cy - head_r - 16), (hx + sp + 10, head_cy - head_r + 6)], fill=hair + (255,))
+            if anime_stylized or app.hairStyle == "spiky":
+                wind_sway = int(math.sin(t * 4.5) * 4)
+                for sp in (-24, -10, 4, 18, 28):
+                    draw.polygon([(hx + sp - 9, head_cy - head_r + 6), (hx + sp + 3 + wind_sway, head_cy - head_r - 22), (hx + sp + 11, head_cy - head_r + 8)], fill=hair + (255,), outline=outline)
+                # Anime glossy hair highlight band
+                draw.arc((hx - int(head_r * 0.7), head_cy - int(head_r * 0.78), hx + int(head_r * 0.7), head_cy - int(head_r * 0.25)), start=200, end=340, fill=lighten(hair, 0.45) + (210,), width=3)
             elif app.hairStyle == "curly":
                 for sp in (-22, -8, 8, 22):
                     draw.ellipse((hx + sp - 9, head_cy - head_r - 8, hx + sp + 9, head_cy - head_r + 10), fill=hair + (255,))
             if app.accessory == "hat":
                 draw.chord((hx - head_r - 4, head_cy - head_r - 10, hx + head_r + 4, head_cy - int(head_r * 0.2)), start=180, end=0, fill=acc + (255,), outline=outline, width=2)
                 draw.line([(hx - head_r, head_cy - int(head_r * 0.55)), (hx + head_r + 16, head_cy - int(head_r * 0.55))], fill=acc + (255,), width=5)
+            elif app.accessory == "crown":
+                draw.polygon(
+                    [
+                        (hx - int(head_r * 0.55), head_cy - head_r + 2),
+                        (hx - int(head_r * 0.45), head_cy - head_r - 20),
+                        (hx - int(head_r * 0.15), head_cy - head_r - 8),
+                        (hx, head_cy - head_r - 24),
+                        (hx + int(head_r * 0.15), head_cy - head_r - 8),
+                        (hx + int(head_r * 0.45), head_cy - head_r - 20),
+                        (hx + int(head_r * 0.55), head_cy - head_r + 2),
+                    ],
+                    fill=(250, 204, 21, 255),
+                    outline=outline,
+                )
 
         # Cheek blush
         for side in (-1, 1):
@@ -510,12 +686,30 @@ def draw_articulated_character(
 
             if blinking:
                 draw.arc((ex - er, eye_y - 3, ex + er, eye_y + 5), start=10, end=170, fill=outline, width=3)
+            elif species == "robot":
+                draw.ellipse((ex - er, eye_y - er // 2, ex + er, eye_y + er // 2), fill=(34, 211, 238, 255))
+            elif anime_stylized:
+                # Large shimmering multi-highlight Anime iris
+                er_y = int(er * 1.18)
+                draw.rounded_rectangle((ex - er, eye_y - er_y, ex + er, eye_y + er_y), radius=6, fill=(255, 255, 255, 255), outline=outline, width=2)
+                draw.line([(ex - er - 2, eye_y - er_y), (ex + er + 2, eye_y - er_y)], fill=outline, width=4)
+                ir = max(4, int(er * 0.75))
+                draw.ellipse((ex - ir + 1, eye_y - ir + 2, ex + ir + 1, eye_y + ir + 2), fill=eye_col + (255,))
+                draw.ellipse((ex - ir // 2 + 1, eye_y - ir // 2 + 2, ex + ir // 2 + 1, eye_y + ir // 2 + 2), fill=darken(eye_col, 0.45) + (255,))
+                # Dual anime specular starlight glints
+                draw.ellipse((ex - ir + 2, eye_y - ir + 2, ex - ir + 2 + max(3, ir // 2), eye_y - ir + 2 + max(3, ir // 2)), fill=(255, 255, 255, 255))
+                draw.ellipse((ex + 2, eye_y + 2, ex + 5, eye_y + 5), fill=(255, 255, 255, 235))
             else:
                 draw.ellipse((ex - er, eye_y - er, ex + er, eye_y + er), fill=(255, 255, 255, 255), outline=outline, width=2)
                 pr = max(3, int(er * 0.58))
                 look_dx = 2
                 draw.ellipse((ex - pr + look_dx, eye_y - pr, ex + pr + look_dx, eye_y + pr), fill=eye_col + (255,))
                 draw.ellipse((ex + look_dx, eye_y - pr + 1, ex + look_dx + max(2, pr // 2), eye_y - pr + 1 + max(2, pr // 2)), fill=(255, 255, 255, 255))
+
+            if species in ("sun", "moon", "star", "cloud", "tree", "vehicle", "food"):
+                # Cosmic / object rigs use friendly dot-eyes instead of full sclera
+                draw.ellipse((ex - er, eye_y - er, ex + er, eye_y + er), fill=(255, 255, 255, 255), outline=outline, width=2)
+                draw.ellipse((ex - max(2, er // 2), eye_y - max(2, er // 2), ex + max(2, er // 2), eye_y + max(2, er // 2)), fill=eye_col + (255,))
 
             if app.accessory == "glasses":
                 gr = er + 4
@@ -525,7 +719,7 @@ def draw_articulated_character(
             draw.line([(hx - int(head_r * 0.08), eye_y), (hx + int(head_r * 0.16), eye_y)], fill=(30, 41, 59, 255), width=2)
 
         # Whiskers / Cute nose for cat/dog/rabbit
-        if species in ("cat", "dog", "fox", "rabbit"):
+        if species in ("cat", "dog", "fox", "rabbit", "lion", "monkey", "dragon", "bear", "unicorn", "elephant"):
             nx, ny = hx + int(head_r * 0.08), head_cy + int(head_r * 0.12)
             draw.polygon([(nx - 5, ny - 3), (nx + 5, ny - 3), (nx, ny + 4)], fill=(30, 27, 75, 255))
             if species == "cat":
