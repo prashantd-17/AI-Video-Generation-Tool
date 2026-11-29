@@ -62,7 +62,7 @@ def get_engines_status_catalog() -> list[dict[str, Any]]:
     blender_bin = resolve_blender_binary()
     vram_mb = int(hw["gpu"].get("vramMb") or 0)
     ram_mb = int(hw["memory"].get("totalMb") or 0)
-    realistic_val = validate_ai_diffusion_hardware("realistic")
+    realistic_val = validate_ai_diffusion_hardware("realistic", hw=hw, comfy=comfy)
 
     return [
         {
@@ -414,8 +414,8 @@ def health_check() -> dict[str, Any]:
 
 
 @app.get("/hardware")
-def get_hardware_report() -> dict[str, Any]:
-    return detect_hardware_and_runtimes()
+def get_hardware_report(refresh: bool = False) -> dict[str, Any]:
+    return detect_hardware_and_runtimes(force_refresh=refresh)
 
 
 @app.get("/engines")

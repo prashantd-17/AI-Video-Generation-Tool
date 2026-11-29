@@ -10,15 +10,35 @@ from typing import Any, Callable, Optional
 import httpx
 
 from workers.common.config import SceneSpec, StoryProductionPlan, get_logger
-from workers.hardware.detector import detect_hardware_and_runtimes
+from workers.hardware.detector import detect_hardware_and_runtimes, fast_tcp_port_open
 
 logger = get_logger("workers.comfyui_bridge")
 
+_COMFY_CACHE: Optional[dict[str, Any]] = None
+_COMFY_CACHE_TS: float = 0.0
+_COMFY_TTL_SECONDS: float = 10.0
 
-def check_comfyui_status() -> dict[str, Any]:
+
+def check_comfyui_status(force_refresh: bool = False) -> dict[str, Any]:
+    global _COMFY_CACHE, _COMFY_CACHE_TS
     comfy_url = os.environ.get("COMFYUI_URL", "http://127.0.0.1:8188").rstrip("/")
+    now = time.monotonic()
+    if (
+        not force_refresh
+        and _COMFY_CACHE is not None
+        and _COMFY_CACHE.get("endpoint") == comfy_url
+        and (now - _COMFY_CACHE_TS) < _COMFY_TTL_SECONDS
+    ):
+        return _COMFY_CACHE
+
+    if not fast_tcp_port_open(comfy_url, timeout=0.15):
+        res = {"available": False, "endpoint": comfy_url, "checkpoints": [], "stats": None}
+        _COMFY_CACHE = res
+        _COMFY_CACHE_TS = now
+        return res
+
     try:
-        with httpx.Client(timeout=1.5) as client:
+        with httpx.Client(timeout=0.8) as client:
             r = client.get(f"{comfy_url}/system_stats")
             if r.status_code < 400:
                 ckpts = []
@@ -32,27 +52,38 @@ def check_comfyui_status() -> dict[str, Any]:
                     )
                 except Exception:
                     pass
-                return {"available": True, "endpoint": comfy_url, "checkpoints": ckpts, "stats": r.json()}
+                res = {"available": True, "endpoint": comfy_url, "checkpoints": ckpts, "stats": r.json()}
+                _COMFY_CACHE = res
+                _COMFY_CACHE_TS = now
+                return res
     except Exception:
         pass
-    return {"available": False, "endpoint": comfy_url, "checkpoints": [], "stats": None}
+
+    res = {"available": False, "endpoint": comfy_url, "checkpoints": [], "stats": None}
+    _COMFY_CACHE = res
+    _COMFY_CACHE_TS = now
+    return res
 
 
-def validate_ai_diffusion_hardware(mode: str = "realistic") -> dict[str, Any]:
+def validate_ai_diffusion_hardware(
+    mode: str = "realistic",
+    hw: Optional[dict[str, Any]] = None,
+    comfy: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
     """
     Strictly validate local GPU VRAM, RAM, and ComfyUI checkpoints before claiming AI video diffusion works.
     Never silently falls back to paid cloud APIs!
     """
-    hw = detect_hardware_and_runtimes()
-    comfy = check_comfyui_status()
-    vram_mb = int(hw["gpu"].get("vramMb") or 0)
-    ram_mb = int(hw["memory"].get("totalMb") or 0)
+    hw_data = hw or detect_hardware_and_runtimes()
+    comfy_data = comfy or check_comfyui_status()
+    vram_mb = int(hw_data["gpu"].get("vramMb") or 0)
+    ram_mb = int(hw_data["memory"].get("totalMb") or 0)
 
-    if not comfy["available"]:
+    if not comfy_data["available"]:
         return {
             "compatible": False,
             "reason": (
-                f"Local ComfyUI server is offline at {comfy['endpoint']}. "
+                f"Local ComfyUI server is offline at {comfy_data['endpoint']}. "
                 "Start ComfyUI locally (e.g. `python main.py --directml --lowvram`) to enable diffusion workflows."
             ),
             "vramMb": vram_mb,
@@ -71,7 +102,7 @@ def validate_ai_diffusion_hardware(mode: str = "realistic") -> dict[str, Any]:
             "ramMb": ram_mb,
         }
 
-    if not comfy["checkpoints"]:
+    if not comfy_data["checkpoints"]:
         return {
             "compatible": False,
             "reason": "ComfyUI is running, but no model checkpoints were found in `ComfyUI/models/checkpoints/`.",
@@ -79,7 +110,7 @@ def validate_ai_diffusion_hardware(mode: str = "realistic") -> dict[str, Any]:
             "ramMb": ram_mb,
         }
 
-    return {"compatible": True, "endpoint": comfy["endpoint"], "checkpoints": comfy["checkpoints"], "vramMb": vram_mb}
+    return {"compatible": True, "endpoint": comfy_data["endpoint"], "checkpoints": comfy_data["checkpoints"], "vramMb": vram_mb}
 
 
 def render_comfyui_diffusion_scene(
@@ -98,7 +129,11 @@ def render_comfyui_diffusion_scene(
 
     endpoint = validation["endpoint"]
     ckpt = validation["checkpoints"][0]
-    style_prefix = "masterpiece anime cel animation, vibrant colors, " if mode == "anime" else "cinematic photorealistic 35mm film still, natural lighting, "
+    style_prefix = (
+        "masterpiece anime cel animation, vibrant colors, "
+        if mode == "anime"
+        else "cinematic photorealistic 35mm film still, natural lighting, "
+    )
     prompt_text = f"{style_prefix}{scene.visualSummary or scene.title}, {scene.location}"
 
     workflow = {

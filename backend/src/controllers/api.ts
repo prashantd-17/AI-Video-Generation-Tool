@@ -388,6 +388,7 @@ export function createApiRouter(deps: {
     if (saved.ollamaEndpoint) process.env.OLLAMA_HOST = String(saved.ollamaEndpoint);
     if (saved.comfyUiEndpoint) process.env.COMFYUI_URL = String(saved.comfyUiEndpoint);
     if (saved.blenderPath) process.env.BLENDER_PATH = String(saved.blenderPath);
+    registry.invalidateCache();
     res.json(saved);
   });
 

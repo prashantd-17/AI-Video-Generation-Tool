@@ -11,6 +11,8 @@ import { PythonWorkerClient } from '../services/worker-client';
 import { toMediaUrl } from '../services/paths';
 import { StudioDatabase } from '../database/sqlite';
 
+export type CatalogFetcher = () => Promise<EngineTelemetry[]>;
+
 class WorkerBackedVideoEngine implements VideoGenerationEngine {
   constructor(
     public readonly id: string,
@@ -18,14 +20,15 @@ class WorkerBackedVideoEngine implements VideoGenerationEngine {
     public readonly category: string,
     private readonly worker: PythonWorkerClient,
     private readonly db: StudioDatabase,
+    private readonly fetchCatalog: CatalogFetcher,
     private readonly fallbackEngineId?: string
   ) {}
 
   async getTelemetry(): Promise<EngineTelemetry> {
     const settings = this.db.getSettings();
     const disabled: string[] = Array.isArray(settings.disabledEngines) ? settings.disabledEngines : [];
-    const data = await this.worker.getJson<{ engines: EngineTelemetry[] }>('/engines');
-    const found = data.engines.find((e) => e.id === this.id);
+    const engines = await this.fetchCatalog();
+    const found = engines.find((e) => e.id === this.id);
     if (!found) {
       return {
         id: this.id,
@@ -111,10 +114,23 @@ class WorkerBackedVideoEngine implements VideoGenerationEngine {
     });
 
     let lastMsg = '';
-    // Poll local worker status at 450ms intervals for real-time WebSocket forwarding
+    let consecutivePollErrors = 0;
+
+    // Poll local worker status at 550ms intervals with transient timeout resilience during heavy CPU encode
     while (true) {
-      await new Promise((r) => setTimeout(r, 450));
-      const statusResp = await this.worker.getJson<any>(`/jobs/${config.jobId}`);
+      await new Promise((r) => setTimeout(r, 550));
+      let statusResp: any;
+      try {
+        statusResp = await this.worker.getJson<any>(`/jobs/${config.jobId}`, 30000);
+        consecutivePollErrors = 0;
+      } catch (pollErr: any) {
+        consecutivePollErrors += 1;
+        if (consecutivePollErrors >= 6) {
+          throw pollErr;
+        }
+        continue;
+      }
+
       const genStatus: GenerationStatus = {
         jobId: config.jobId,
         projectId: config.projectId,
@@ -175,8 +191,11 @@ class WorkerBackedVideoEngine implements VideoGenerationEngine {
 
 export class EngineRegistry {
   private readonly engines = new Map<string, VideoGenerationEngine>();
+  private cachedCatalog: EngineTelemetry[] | null = null;
+  private cachedCatalogAt = 0;
+  private inflightCatalog: Promise<EngineTelemetry[]> | null = null;
 
-  constructor(worker: PythonWorkerClient, db: StudioDatabase) {
+  constructor(private readonly worker: PythonWorkerClient, private readonly db: StudioDatabase) {
     const definitions: Array<{ id: string; name: string; category: string; fallback?: string }> = [
       { id: 'cartoon-2d', name: '2D Cartoon Skeletal Animation Engine', category: '2d-cartoon', fallback: 'explainer-2d' },
       { id: 'explainer-2d', name: 'Explainer & Educational Motion-Graphics Engine', category: 'explainer', fallback: 'cartoon-2d' },
@@ -187,12 +206,40 @@ export class EngineRegistry {
       { id: 'realistic-ai', name: 'Realistic AI Video Diffusion Engine', category: 'realistic-ai', fallback: 'image-to-video' },
     ];
 
+    const fetcher: CatalogFetcher = () => this.fetchRawCatalog();
+
     for (const def of definitions) {
       this.engines.set(
         def.id,
-        new WorkerBackedVideoEngine(def.id, def.name, def.category, worker, db, def.fallback)
+        new WorkerBackedVideoEngine(def.id, def.name, def.category, worker, db, fetcher, def.fallback)
       );
     }
+  }
+
+  invalidateCache(): void {
+    this.cachedCatalog = null;
+    this.cachedCatalogAt = 0;
+  }
+
+  private async fetchRawCatalog(forceRefresh = false): Promise<EngineTelemetry[]> {
+    const now = Date.now();
+    if (!forceRefresh && this.cachedCatalog && now - this.cachedCatalogAt < 5000) {
+      return this.cachedCatalog;
+    }
+    if (this.inflightCatalog) {
+      return this.inflightCatalog;
+    }
+    this.inflightCatalog = (async () => {
+      try {
+        const data = await this.worker.getJson<{ engines: EngineTelemetry[] }>('/engines');
+        this.cachedCatalog = data.engines || [];
+        this.cachedCatalogAt = Date.now();
+        return this.cachedCatalog;
+      } finally {
+        this.inflightCatalog = null;
+      }
+    })();
+    return this.inflightCatalog;
   }
 
   get(engineId: string): VideoGenerationEngine | undefined {
@@ -203,7 +250,11 @@ export class EngineRegistry {
     return Array.from(this.engines.values());
   }
 
-  async listTelemetry(): Promise<EngineTelemetry[]> {
+  async listTelemetry(forceRefresh = false): Promise<EngineTelemetry[]> {
+    if (forceRefresh) {
+      this.invalidateCache();
+    }
+    await this.fetchRawCatalog(forceRefresh);
     const results: EngineTelemetry[] = [];
     for (const eng of this.engines.values()) {
       results.push(await eng.getTelemetry());
