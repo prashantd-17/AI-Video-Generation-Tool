@@ -497,7 +497,7 @@ def _domain_beats(domain: str, prompt: str, chars: list[CharacterDefinition]) ->
                 "values": [96, 94, 90],
                 "stat": "Step 4: 90% Nutrient Uptake",
                 "action0": "wave",
-                "action1": "happy",
+                "action1": "jump",
             },
             {
                 "title": "Large Intestine Water Recovery & Microbiome",
