@@ -159,8 +159,14 @@ def _draw_silhouette_subject(
     rim_rgb: tuple[int, int, int],
     flip: bool = False,
     opacity: float = 0.94,
+    light_side: float = -1.0,
 ) -> np.ndarray:
-    """Compose a cinematic rim-lit character silhouette (human or animal) onto the plate."""
+    """Compose a cinematic rim-lit character silhouette (human or animal) onto the plate.
+
+    `light_side` is -1 when the key light is to the left of the subject and +1 when it is to the right:
+    a rim light belongs on the lit edge only. A ring of bright outline all the way round reads as a
+    sticker, not a person standing in front of a sunset.
+    """
     h, w = img_rgb.shape[:2]
     pad = int(height_px * 0.6)
     cw, ch = int(pad * 2), int(height_px * 1.25)
@@ -169,7 +175,11 @@ def _draw_silhouette_subject(
 
     u = ch * 0.82  # usable body height unit
     body_top = ch - int(u * 0.98)
-    body = (int(top_color[0] * 0.30), int(top_color[1] * 0.30), int(top_color[2] * 0.32), int(255 * opacity))
+    # A backlit figure is a dark mass with the faintest colour cast from its own wardrobe. At 0.30 the
+    # character's palette colour produced a bright blue cut-out glued to a photographic plate.
+    _lit = np.clip(np.array(top_color, dtype=np.float32) / 255.0, 0.0, 1.0)
+    _dark = _lit * 0.10 + np.array((0.03, 0.03, 0.04), dtype=np.float32)
+    body = (int(_dark[0] * 255), int(_dark[1] * 255), int(_dark[2] * 255), int(255 * opacity))
 
     mid_x = cw // 2
 
@@ -259,6 +269,7 @@ def _draw_silhouette_subject(
 
     sil_arr = np.asarray(layer, dtype=np.float32)
     sil_mask = sil_arr[:, :, 3] / 255.0
+    sil_mask = cv2.GaussianBlur(sil_mask, (0, 0), max(0.5, height_px * 0.0016))
 
     # Rim edge = dilated silhouette minus silhouette
     k = max(3, int(height_px * 0.012) | 1)
@@ -266,6 +277,10 @@ def _draw_silhouette_subject(
     edge = np.clip(dil - rim_mask, 0, 1)
     edge = cv2.GaussianBlur(edge, (0, 0), max(1.0, height_px * 0.006))
     edge = np.clip(edge * 0.85, 0, 1)
+    # Only the edge facing the key light picks up the rim.
+    _xl = np.arange(cw, dtype=np.float32)[None, :]
+    _rel = (_xl - cw * 0.5) / max(4.0, cw * 0.30)
+    edge = edge * np.clip(0.18 + 0.82 * (0.5 + 0.5 * light_side * _rel), 0.0, 1.0) ** 1.6
 
     dst_x = cx - cw // 2
     dst_y = base_y - ch + int(ch * 0.16)
@@ -282,7 +297,7 @@ def _draw_silhouette_subject(
     region = region * (1 - a) + dark * a
 
     e = edge[sy0:sy1, sx0:sx1][:, :, None]
-    region = np.clip(region + e * np.array(rim_rgb, dtype=np.float32)[None, None, :] * 0.95, 0, 255)
+    region = np.clip(region + e * np.array(rim_rgb, dtype=np.float32)[None, None, :] * 0.42, 0, 255)
     img_rgb[y0:y1, x0:x1] = region.astype(np.uint8)
     return img_rgb
 
@@ -597,6 +612,31 @@ def build_cinematic_plate(
         water = np.array(water, dtype=np.float32).reshape(height, width, 3)
         plate = sky * (1 - mask_ground[:, :, None]) + water * mask_ground[:, :, None]
 
+        if theme == "ocean" and scene.actions:
+            # A character in an ocean shot must stand on something. Without a foreground headland the
+            # figure floats at the waterline — the classic "pasted on open water" bug. A dark rocky
+            # shore in the near field also frames the water instead of leaving it a flat blue field.
+            gy = np.arange(height, dtype=np.float32)[:, None]
+            edge_n = _fractal_noise(width, 8, rng, octaves=3, base_cells=4, persistence=0.5)[4]
+            edge_n = cv2.GaussianBlur(edge_n.reshape(1, -1), (9, 1), 0)[0]
+            edge = (horizon_y + 0.34) * height + (edge_n - 0.5) * height * 0.16
+            shore_mask = np.clip((gy - edge[None, :]) / max(1.0, height * 0.006), 0.0, 1.0)
+            rock_n = _fractal_noise(width, height, rng, octaves=4, base_cells=18, persistence=0.55)
+            rock_n = cv2.GaussianBlur(rock_n, (0, 0), 1.1)
+            rock_fine = _fractal_noise(width, height, rng, octaves=2, base_cells=80, persistence=0.5)
+            depth_shore = np.clip((gy - edge[None, :]) / max(1.0, height * 0.4), 0.0, 1.0)
+            shore_col = np.array((26, 30, 38) if is_night else (34, 38, 44), dtype=np.float32)
+            shore = (
+                shore_col[None, None, :]
+                * (0.80 + 0.55 * rock_n[:, :, None])
+                * (0.90 + 0.20 * rock_fine[:, :, None])
+                * (1.0 - 0.35 * depth_shore[:, :, None])
+            )
+            # Wet rim along the top edge, catching the sky.
+            rim = np.clip(1.0 - np.abs(gy - edge[None, :]) / max(1.0, height * 0.008), 0.0, 1.0)
+            shore = shore + rim[:, :, None] * np.array((150, 168, 190), dtype=np.float32)[None, None, :] * 0.35
+            plate = plate * (1 - shore_mask[:, :, None]) + shore * shore_mask[:, :, None]
+
         if theme == "beach":
             sand_y = int(height * 0.84)
             sand_col = np.array((206, 180, 142) if not is_night else (86, 78, 66), dtype=np.float32)
@@ -624,15 +664,21 @@ def build_cinematic_plate(
             profile = cv2.GaussianBlur(profile.reshape(1, -1), (7, 1), 0)[0]
             profile = (profile - profile.min()) / max(1e-5, profile.max() - profile.min())
 
-            base_y = horizon_y - 0.005 - far * 0.075
-            amp = 0.13 + (1.0 - far) * 0.17
-            crest = np.clip((base_y - profile * amp) * height, height * 0.03, horizon + 2)
+            # Perspective: the furthest ridge is the tallest and the lightest, and each nearer ridge
+            # sits lower and darker until the nearest one is a silhouette along the valley floor.
+            base_y = horizon_y + (1.0 - far) * 0.035
+            amp = 0.10 + far * 0.20
+            crest = np.clip((base_y - profile * amp) * height, height * 0.03, height * 0.90)
 
-            # Rock colour with aerial perspective toward neutral blue-grey haze.
-            aerial = float(far ** 1.25 * 0.62)
-            haze = np.array((168, 186, 210), dtype=np.float32)
-            # Daytime alpine rock is mid-tone, not near-black: only the shaded faces go dark.
-            rock = np.array((62, 74, 98) if theme != "snow" else (86, 100, 128), dtype=np.float32)
+            # Rock colour with aerial perspective toward neutral blue-grey haze. The near ridge is a
+            # dark silhouette; each further ridge steps up in value and down in saturation, which is the
+            # only cue that separates four ridges stacked on top of each other.
+            aerial = float(far ** 1.15 * 0.58)
+            haze = np.array((132, 152, 184), dtype=np.float32)
+            if theme == "snow":
+                rock = np.array((92, 106, 134), dtype=np.float32)
+            else:
+                rock = np.array((60, 70, 92), dtype=np.float32) * (0.82 + 0.30 * far)
             rock = rock * (1 - aerial) + haze * aerial
 
             mask = (ys >= crest[None, :]).astype(np.float32)[:, :, None]
@@ -651,56 +697,105 @@ def build_cinematic_plate(
             crest_light = np.exp(-depth_in ** 1.4 * 2.2)[:, :, None]
 
             # Rock texture: fine 2D fractal detail so the slope is not a smooth gradient (which bands).
-            tex = _fractal_noise(width, height, rng, octaves=4, base_cells=10 + li * 3, persistence=0.55)
-            tex = cv2.GaussianBlur(tex, (0, 0), 1.4)[:, :, None]
+            # Two scales: gullies/faces plus a finer grain, so the near ridge has structure all the way
+            # down instead of one soft value ramp.
+            tex = _fractal_noise(width, height, rng, octaves=4, base_cells=16 + li * 5, persistence=0.55)
+            tex = cv2.GaussianBlur(tex, (0, 0), 1.2)
+            grain = _fractal_noise(width, height, rng, octaves=3, base_cells=110 + li * 15, persistence=0.55)
+            grain = cv2.GaussianBlur(grain, (0, 0), 0.5)
+            # The nearer the ridge, the more contrast its faces carry (aerial perspective flattens the
+            # far ones). Still isotropic noise — stretching it vertically would stripe the slope.
+            tex_amp = 0.20 + 0.30 * (1.0 - far)
+            tex3 = ((1.0 - tex_amp * 0.5 + tex_amp * tex) * (0.84 + 0.32 * grain))[:, :, None]
+            # Broad directional falloff toward the sun's side of the frame. Deliberately wide (hundreds of
+            # pixels) and low amplitude: a slow lighting gradient, not a per-column shade.
+            sun_fall = 1.0 + 0.22 * np.exp(-(((xx_n - sun_x) * 1.1) ** 2) / (2 * 0.42 ** 2))
             body = (
                 rock[None, None, :]
                 * ramp
-                * (0.86 + 0.22 * tex)
-                * (0.86 + 0.34 * crest_light)
+                * tex3
+                * (0.88 + 0.30 * crest_light)
+                * sun_fall[:, :, None]
             )
             plate = plate * (1 - mask) + body * mask
 
             # Snow cap: only the top slice of that ridge, and never the whole layer.
             span = float(crest.max() - crest.min())
-            if theme == "snow" or span > height * 0.10:
+            if span > height * (0.10 if theme == "snow" else 0.16) and far > 0.6:
                 # Per-column snow line a fixed depth below each crest: the cap hugs the skyline and is
                 # always visible regardless of how jagged that particular ridge happens to be.
-                snow_line = crest + height * (0.016 if theme != "snow" else 0.048)
+                snow_line = crest + height * (0.030 if theme != "snow" else 0.048)
                 cap = ((ys >= crest[None, :]) & (ys <= snow_line[None, :])).astype(np.float32)[:, :, None]
                 # Break the cap edge up so it follows the rock, not a horizontal ruler line.
-                # Break the cap's lower edge up so it follows the rock instead of reading as a ribbon.
+                # Break the cap's lower edge up so it follows the rock instead of reading as a ribbon,
+                # and let a 2D field eat holes in it so the snow is patchy (a constant-thickness band
+                # hugging the skyline looks like it was drawn with a pen).
                 cap *= np.clip((detail[None, :, None] - 0.15) * 1.7, 0.0, 1.0)
-                cap = np.clip(cap, 0, 1) * 0.95
-                snow_col = np.array((246, 250, 255), dtype=np.float32) * (1 - aerial * 0.5) \
-                    + np.array((186, 202, 226), dtype=np.float32) * (aerial * 0.5)
+                snow_tex = _fractal_noise(width, height, rng, octaves=4, base_cells=18, persistence=0.55)
+                snow_tex = cv2.GaussianBlur(snow_tex, (0, 0), 1.6)
+                cap *= np.clip((snow_tex[:, :, None] - 0.34) * 3.2, 0.0, 1.0)
+                cap = np.clip(cap, 0, 1) * 0.80
+                snow_col = np.array((232, 239, 250), dtype=np.float32) * (1 - aerial * 0.6) \
+                    + np.array((186, 202, 226), dtype=np.float32) * (aerial * 0.6)
                 plate = plate * (1 - cap) + snow_col[None, None, :] * cap
 
-            # Mist pooling at the base of distant ridges separates the layers (soft, follows the crest).
-            if far > 0.2:
-                band_center = horizon_y - 0.02 + (1.0 - far) * 0.05
-                fmask = np.exp(-((yy_f - band_center) ** 2) / (2 * 0.035 ** 2))
+            # Valley mist: a soft horizontal band just below this layer's crest. Keyed to the layer's
+            # *mean* crest (a constant), never to the per-column crest, which would draw vertical columns.
+            if li > 0:
+                band_center = float(crest.mean()) / height + 0.012 + (1.0 - far) * 0.03
+                band_w = 0.020 + 0.030 * far
+                fmask = np.exp(-((yy_f - band_center) ** 2) / (2 * band_w ** 2))
                 fmask = np.broadcast_to(fmask, (height, width)).astype(np.float32)
-                fmask = cv2.GaussianBlur(fmask, (0, 0), max(2.0, height * 0.012))
-                fmask = (fmask * (0.20 * far))[:, :, None]
-                plate = plate * (1 - fmask) + np.array((212, 220, 235), dtype=np.float32)[None, None, :] * fmask
+                # Drift the band laterally so it looks like moving valley cloud, not a vignette.
+                drift = _fractal_noise(width, height, rng, octaves=3, base_cells=6, persistence=0.5)
+                fmask = fmask * np.clip(0.45 + 1.1 * drift, 0.0, 1.0)
+                fmask = cv2.GaussianBlur(fmask, (0, 0), max(2.0, height * 0.014))
+                fmask = (fmask * (0.34 * far + 0.06))[:, :, None]
+                mist_col = np.array((214, 222, 238), dtype=np.float32)
+                plate = plate * (1 - fmask) + mist_col[None, None, :] * fmask
 
-            # Sunlit rim along the crest line.
+            # Sunlit rim along the crest, on the sun's side only. A full outline reads as a drawn
+            # contour line; a partial one reads as the sun catching the ridge.
             rim = np.zeros((height, width), dtype=np.float32)
             pts = np.stack([xs, crest], axis=1).astype(np.int32)
-            cv2.polylines(rim, [pts.reshape(-1, 1, 2)], False, 1.0, max(1, int(height * 0.0022)),
+            cv2.polylines(rim, [pts.reshape(-1, 1, 2)], False, 1.0, max(1, int(height * 0.0018)),
                           lineType=cv2.LINE_AA)
-            rim = cv2.GaussianBlur(rim, (0, 0), max(0.8, height * 0.0015))[:, :, None]
-            rim_col = np.array((255, 228, 190) if not is_night else (170, 196, 255), dtype=np.float32)
-            plate = np.clip(plate + rim * rim_col[None, None, :] * 0.34, 0, 255)
+            rim = cv2.GaussianBlur(rim, (0, 0), max(0.7, height * 0.0012))
+            sun_side = np.clip(1.0 - np.abs(xs / width - sun_x) * 1.7, 0.0, 1.0)
+            rim = rim * (0.15 + 0.85 * sun_side)[None, :]
+            rim = rim[:, :, None]
+            rim_col = np.array((255, 226, 186) if not is_night else (168, 194, 255), dtype=np.float32)
+            plate = np.clip(plate + rim * rim_col[None, None, :] * (0.22 * (0.35 + 0.65 * far)), 0, 255)
 
-        # Foreground slope the subject stands on.
-        ground_y = int(height * 0.82)
-        slope = np.linspace(0.0, 1.0, height - ground_y, dtype=np.float32)[:, None]
-        g_col = np.array((206, 218, 236) if theme == "snow" else (52, 66, 62), dtype=np.float32)
-        g_noise = _fractal_noise(width, height - ground_y, rng, octaves=4, base_cells=22)
-        ground = g_col[None, None, :] * (0.78 + 0.26 * slope[:, :, None]) + (g_noise[:, :, None] - 0.5) * 18
-        plate[ground_y:] = ground.astype(np.float32)
+        # Foreground slope the subject stands on. Its top edge is a soft curve: a flat horizontal band
+        # with a razor edge reads as a rectangle pasted over the mountains.
+        ground_y = int(height * 0.80)
+        gy = np.arange(height, dtype=np.float32)[:, None]
+        edge_n = _fractal_noise(width, 8, rng, octaves=2, base_cells=3, persistence=0.5)[4]
+        edge = ground_y + (edge_n - 0.5) * height * 0.07
+        slope_mask = np.clip((gy - edge[None, :]) / max(1.0, height * 0.014), 0.0, 1.0)[:, :, None]
+        g_noise = _fractal_noise(width, height, rng, octaves=4, base_cells=20, persistence=0.55)
+        g_fine = _fractal_noise(width, height, rng, octaves=2, base_cells=64, persistence=0.5)
+        depth_g = np.clip((gy - ground_y) / max(1.0, height - ground_y), 0.0, 1.0)
+        if theme == "snow":
+            g_col = np.array((150, 166, 194), dtype=np.float32)
+        else:
+            g_col = np.array((48, 58, 54), dtype=np.float32)
+        # Lit toward the ridge, shaded near camera; the subject then reads as a silhouette.
+        light = (0.68 + 0.44 * (1.0 - depth_g))[:, :, None]
+        ground = (
+            g_col[None, None, :]
+            * light
+            * (0.82 + 0.28 * g_noise[:, :, None])
+            * (0.92 + 0.16 * g_fine[:, :, None])
+        )
+        plate = plate * (1 - slope_mask) + ground * slope_mask
+
+        # Haze where the slope meets the ridge base, so the foreground is not glued on.
+        seam = np.exp(-((yy_f - (ground_y / height - 0.005)) ** 2) / (2 * 0.016 ** 2))
+        seam = cv2.GaussianBlur(np.broadcast_to(seam, (height, width)).astype(np.float32), (0, 0), height * 0.008)
+        seam = (seam * 0.13)[:, :, None]
+        plate = plate * (1 - seam) + np.array((188, 200, 220), dtype=np.float32)[None, None, :] * seam
 
     elif theme == "desert":
         dune = _fractal_noise(width, height, rng, octaves=5, base_cells=5, persistence=0.6)
@@ -727,21 +822,93 @@ def build_cinematic_plate(
         plate = sky.copy()
         ground_col = hex_to_rgb(scene.background.groundColor, (46, 104, 62))
         tone = np.array(ground_col, dtype=np.float32)
+        # The theme palettes are written for the cartoon engines and are far too saturated and bright to
+        # photograph: pull the ground toward a dark, slightly warm neutral, then re-light it below.
+        _lum = float(tone.mean())
+        tone = tone * 0.20 + np.array((_lum, _lum * 0.92, _lum * 0.66), dtype=np.float32) * 0.80
+        tone *= 0.60
         if is_night:
-            tone *= 0.38
+            tone *= 0.45
+        elif is_sunset:
+            tone = tone * np.array((1.16, 0.94, 0.68), dtype=np.float32)
         field = _fractal_noise(width, height, rng, octaves=5, base_cells=7, persistence=0.58)
-        ground = np.ones((height, width, 3), dtype=np.float32) * tone[None, None, :]
-        ground += (field[:, :, None] - 0.5) * np.array([30, 34, 24], dtype=np.float32)[None, None, :]
-        # Grass / foliage texture near camera
         blades = _fractal_noise(width, height, rng, octaves=3, base_cells=26)
-        ground += (blades[:, :, None] - 0.5) * np.array([18, 24, 12], dtype=np.float32)[None, None, :]
+
+        # Perspective. A flat noise field has the same feature size at the bottom of the frame as at the
+        # horizon, which is the single most obvious "this is not a photograph" tell on a ground plane.
+        # Remapping the rows non-linearly compresses the far ground and magnifies the near ground, so
+        # clumps grow toward the camera.
+        _gy = np.arange(height, dtype=np.float32)[:, None]
+        _t = np.clip((_gy - horizon) / max(1.0, height - horizon), 0.0, 1.0)
+        _src = (horizon + (_t ** 0.45) * (height - horizon)).astype(np.float32)
+        _map = np.repeat(_src, width, axis=1)
+        _idx = np.tile(np.arange(width, dtype=np.float32)[None, :], (height, 1))
+        field = cv2.remap(field, _idx, _map, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+        blades = cv2.remap(blades, _idx, _map, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+
+        ground = np.ones((height, width, 3), dtype=np.float32) * tone[None, None, :]
+        ground += (field[:, :, None] - 0.5) * np.array([34, 40, 26], dtype=np.float32)[None, None, :]
+        # Grass / foliage texture near camera
+        ground += (blades[:, :, None] - 0.5) * np.array([22, 30, 14], dtype=np.float32)[None, None, :]
+        # The ground recedes into the same haze as the treeline, so it never reads as a flat green carpet.
+        _ground_depth = np.clip((_gy - horizon) / max(1.0, height - horizon), 0.0, 1.0)
+        _far_fog = np.clip(1.0 - _ground_depth / 0.26, 0.0, 1.0) ** 1.8
+        _fog_col = np.array(sky_bot if sky_bot is not None else (150, 170, 190), dtype=np.float32)
+        _fog_w = (_far_fog * 0.34)[:, :, None]
+        ground = ground * (1 - _fog_w) + _fog_col[None, None, :] * _fog_w
+        if theme in ("meadow", "garden", "forest"):
+            # Grass. A pure noise field never reads as grass: the eye needs directional blades, dense and
+            # long near the camera and thinning out with distance.
+            stroke_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+            sd = ImageDraw.Draw(stroke_layer)
+            n_strokes = 900 if width >= 900 else 420
+            for _ in range(n_strokes):
+                gx = rng.random()
+                gt = rng.random() ** 0.55  # biased toward the camera
+                gy_px = horizon + gt * (height - horizon)
+                blade_h = (2.0 + 13.0 * gt) * (height / 540.0)
+                lean = (rng.random() - 0.5) * blade_h * 0.55
+                shade = 0.45 + 1.05 * rng.random()
+                base = np.clip(tone * shade * (0.55 + 0.9 * gt), 0, 255)
+                # Alternating warm/cool blades read as separate stems instead of a tint over the ground.
+                base = np.clip(
+                    base + (np.array((18, 12, -10), dtype=np.float32) if rng.random() < 0.5
+                            else np.array((-14, -10, 6), dtype=np.float32)),
+                    0, 255,
+                )
+                alpha = int(np.clip(150 + 105 * gt, 0, 255))
+                sd.line(
+                    [(gx * width, gy_px), (gx * width + lean, gy_px - blade_h)],
+                    fill=(int(base[0]), int(base[1]), int(base[2]), alpha),
+                    width=max(1, int(blade_h * 0.22)),
+                )
+            stroke_arr = np.asarray(stroke_layer.filter(ImageFilter.GaussianBlur(0.6)), dtype=np.float32)
+            sa = (stroke_arr[:, :, 3] / 255.0)[:, :, None] * mask_ground[:, :, None]
+            ground = ground * (1 - sa) + stroke_arr[:, :, :3] * sa
+
         plate = plate * (1 - mask_ground[:, :, None]) + ground * mask_ground[:, :, None]
         # Tree-line on the horizon. Conifers read as a forest; lollipop trees read as placeholder art.
         # Distant ranks are hazier and smaller, giving the treeline real depth.
-        for rank in range(2):
+        _is_wood = bool(theme in ("forest", "garden", "castle"))
+        if not _is_wood:
+            # Rolling distance: two soft ridges, the far one hazier, so an open meadow has depth
+            # without a wall of trees standing in it.
+            _hx = np.arange(width, dtype=np.float32)
+            _hy = np.arange(height, dtype=np.float32)[:, None]
+            for _k in range(2):
+                _prof = _fractal_noise(width, 16, rng, octaves=3, base_cells=3 + _k * 2, persistence=0.5)[8]
+                _prof = cv2.GaussianBlur(_prof.reshape(1, -1), (0, 0), max(2.0, width * 0.006))[0]
+                _prof = (_prof - _prof.min()) / max(1e-5, _prof.max() - _prof.min())
+                _crest = horizon - (0.045 - _k * 0.020) * height - _prof * height * (0.055 - _k * 0.022)
+                _m = np.clip((_hy - _crest[None, :]) / max(1.0, height * 0.004), 0.0, 1.0)[:, :, None]
+                _haze = 0.55 if _k == 0 else 0.30
+                _hill = np.array(sky_bot, dtype=np.float32) * 0.62 + tone * 0.55
+                _hill = _hill * (1 - _haze) + np.array(sky_bot, dtype=np.float32) * _haze
+                plate = plate * (1 - _m) + _hill[None, None, :] * _m
+        for rank in range(2 if _is_wood else 0):
             depth_rank = 1 - rank * 0.55
             step = max(16, int(width / (46 * depth_rank)))
-            base_h = height * (0.10 + 0.11 * depth_rank)
+            base_h = height * (0.10 + 0.11 * depth_rank) * (1.0 if _is_wood else 0.55)
             for tx in range(-step, width + step, step):
                 jitter = int(rng.integers(0, step))
                 x = tx + jitter
@@ -749,7 +916,12 @@ def build_cinematic_plate(
                 tw = max(4, int(step * (0.55 + 0.35 * rng.random())))
                 base_y = horizon + int(rng.integers(-2, 6))
                 haze = 0.45 if rank else 0.0
-                col = np.array((34, 46, 40) if not is_night else (14, 20, 26), dtype=np.float32)
+                if is_night:
+                    col = np.array((14, 20, 26), dtype=np.float32)
+                elif is_sunset:
+                    col = np.array((58, 52, 38), dtype=np.float32)
+                else:
+                    col = np.array((34, 46, 40), dtype=np.float32)
                 col = col * (1 - haze) + np.array(sky_bot, dtype=np.float32) * haze * 0.7
                 col_u8 = tuple(int(v) for v in np.clip(col, 0, 255))
                 # Trunk
@@ -849,7 +1021,10 @@ def build_cinematic_plate(
         _subj_scale = 0.72 if theme in ("ocean", "space", "mountain", "desert") else 1.0
         subj_h = int(height * (0.40 if species == "human" else 0.22) * _subj_scale * (0.95 + 0.05 * idx))
         brim = (255, 232, 196) if not is_night else (176, 200, 255)
-        plate = _draw_silhouette_subject(plate, species, x_px, base_px, subj_h, top_col, brim, flip=act.flipX)
+        plate = _draw_silhouette_subject(
+            plate, species, x_px, base_px, subj_h, top_col, brim,
+            flip=act.flipX, light_side=(-1.0 if sun_x * width < x_px else 1.0),
+        )
         # Contact shadow under the subject (only where a ground plane exists)
         if theme in ("ocean", "space"):
             continue

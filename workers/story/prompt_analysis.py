@@ -853,6 +853,29 @@ def analyse_prompt(prompt: str, category: str = "2d-cartoon", style: str = "2d-c
     phrases = _extract_key_phrases(raw)
     subject = _build_subject_phrase(raw, keywords, creatures)
 
+    is_comparison = any(w in low for w in ("compare", "comparison", "versus", "vs ", "difference between", "pros and cons"))
+    is_educational = is_edu_hint
+    # A landscape prompt is about the place: no figure to frame. Judged here because the cast and the
+    # scene arc must agree — a scenic shot with a character standing in it, or a character story whose
+    # scene arc has nobody in it, are both wrong.
+    _scenic_words = ("drone", "timelapse", "time-lapse", "aerial", "landscape", "scenery", "establishing shot",
+                     "b-roll", "ambience", "atmosphere", "weather", "storm", "sunrise", "sunset", "waves",
+                     "rolling", "sweeping", "panorama", "vista", "open water", "horizon")
+    # A named cast, a stated "a fox named Finn", or a speech verb means the story is about someone.
+    _casts_actor = bool(_extract_proper_names(raw)) or bool(re.search(
+        r"\b(named|called|starring|who|together|friends?|meets?|journey|quest|adventure|learns?|discovers?)\b", low
+    )) or bool(re.search(
+        r"\b(keeper|man|woman|person|people|child|boy|girl|figure|traveler|traveller|wanderer|explorer|captain|"
+        r"pilot|diver|climber|farmer|artist|musician|dancer|soldier|astronaut|surfer|wizard|knight|king|queen)\b", low
+    ))
+    is_scenic = (
+        not is_educational
+        and not is_comparison
+        and sum(1 for w in _scenic_words if w in low) >= 1
+        and not _casts_actor
+        and not _dialogue_format
+    )
+
     if not creatures:
         # Cast a prompt-specific subject character so the video is never populated by strangers.
         subject_is_thing = any(
@@ -864,8 +887,12 @@ def analyse_prompt(prompt: str, category: str = "2d-cartoon", style: str = "2d-c
                 PromptCreature("human", "Ava", "presenter", "#3B82F6", "#1D4ED8", 0, ["warm"], "warm host", "warm"),
                 PromptCreature("human", "Noah", "co-host", "#F97316", "#C2410C", 0, ["energetic"], "energetic co-host", "bright"),
             ]
+        elif is_scenic:
+            # Let the place carry the shot. A drone pass over empty ocean with a figure standing on the
+            # water is the fastest way to make a cinematic render look broken.
+            creatures = []
+            notes.append("Prompt describes a landscape or scenic shot; no figure is framed.")
         elif subject_is_thing and not (is_edu_category or is_edu_hint):
-            # A scenic/cinematic prompt: keep a human presence in frame but let the scene lead.
             creatures = [
                 PromptCreature("human", "Aria", "protagonist", "#E2E8F0", "#94A3B8", 0,
                                [], "silhouetted figure", "warm"),
@@ -939,22 +966,15 @@ def analyse_prompt(prompt: str, category: str = "2d-cartoon", style: str = "2d-c
         else:
             notes.append("No explicit character in the prompt; casting a neutral narrator-host.")
 
-    is_educational = is_edu_hint
-    is_comparison = any(w in low for w in ("compare", "comparison", "versus", "vs ", "difference between", "pros and cons"))
 
     # A scenic prompt (drone shot, timelapse, "storm rolling across the ocean") is about the place and the
     # light, not about a character arc — give it its own visual arc instead of a journey/pitch template.
-    _scenic_words = ("drone", "timelapse", "time-lapse", "aerial", "landscape", "scenery", "establishing shot",
-                     "b-roll", "ambience", "atmosphere", "weather", "storm", "sunrise", "sunset", "waves",
-                     "rolling", "sweeping", "panorama", "vista", "open water", "horizon")
-    is_scenic = (
-        not is_educational
-        and not is_comparison
-        and (_scenic_votes := sum(1 for w in _scenic_words if w in low)) >= 1
-        and (len(_extract_proper_names(raw)) == 0)
-        and len(_cream_species_from_mentions(raw, low)) <= 1
-        and not _dialogue_format
-    )
+    if is_scenic:
+        # "Low clouds in the valleys" is weather, not a supporting character: scenery nouns must never
+        # turn into a cast member with dialogue.
+        _scenery = {"cloud", "sun", "moon", "star", "tree"}
+        creatures = [c for c in creatures if c.species not in _scenery]
+
     arc_shape = ""
     _cast_size = len(creatures)
     if is_scenic:

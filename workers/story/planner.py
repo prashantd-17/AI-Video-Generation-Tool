@@ -489,6 +489,7 @@ def build_scenes_from_beats(
 ) -> list[SceneSpec]:
     """Translate the prompt-faithful beats into renderable SceneSpec objects."""
     names = [c.name for c in chars]
+    is_scenic = brief.arc_shape == "scene" or not chars
     beats = synthesise_beats(brief, num_scenes, names, plan_categories=brief.topic_family,
                              words_per_scene=max(6.0, per_scene_duration * 2.4))
     transitions = ["fade", "dissolve", "wipeleft", "slideleft", "circleopen"]
@@ -506,22 +507,25 @@ def build_scenes_from_beats(
         pal = _palette_for(biome, tod, weather)
 
         speaker_ids = {c.name: c.characterId for c in chars}
+        if not chars:
+            # Scenic shot: nobody is on stage, so there is no one to speak a line.
+            beat.dialogue = []
         # Keep spoken lines within the scene's time budget (≈2.6 words/second of speech).
         max_lines = 2 if per_scene_duration >= 6.0 else 1
         dialogue_src = beat.dialogue[:max_lines]
         dialogue = [
             DialogueLine(
-                speakerId=speaker_ids.get(d["speaker"], chars[0].characterId),
+                speakerId=speaker_ids.get(d["speaker"], chars[0].characterId if chars else ""),
                 speakerName=d["speaker"],
                 text=d["text"],
                 emotion=d.get("emotion", "happy"),
             )
             for d in dialogue_src
-            if d.get("text")
+            if d.get("text") and chars
         ]
 
-        active_chars = [chars[0].characterId]
-        actions = [
+        active_chars = [chars[0].characterId] if chars else []
+        actions = [] if not chars else [
             CharacterAction(
                 characterId=chars[0].characterId,
                 action=beat.primary_action,  # type: ignore[arg-type]
@@ -531,7 +535,9 @@ def build_scenes_from_beats(
                 y=0.78,
             )
         ]
-        if len(chars) > 1:
+        if is_scenic and not chars:
+            pass
+        elif len(chars) > 1:
             partner = chars[1 + (idx % (len(chars) - 1))]
             active_chars.append(partner.characterId)
             small = partner.appearance.species in ("bird", "owl", "insect", "fish", "rabbit", "frog", "penguin")
@@ -733,6 +739,12 @@ def generate_story_plan(
     pid = project_id or f"proj-{uuid.uuid4().hex[:10]}"
     brief = analyse_prompt(clean_prompt, category, effective_style)
     chars = build_characters(brief, chosen_engine)
+    if brief.arc_shape == "scene":
+        # A scenic shot is about the place, so the caster must not leave a "lone human figure" placeholder
+        # on stage — a drone pass over a mountain range with two people standing in it reads as a bug.
+        # (Decided in prompt_analysis so the narrator's phrasing and the cast stay in agreement.)
+        chars = []
+        brief.creatures = []
 
     ollama_raw = _try_ollama_generation(clean_prompt, target_dur, category, effective_style, num_scenes)
     notes: list[str] = list(prompt_fidelity_report(brief))

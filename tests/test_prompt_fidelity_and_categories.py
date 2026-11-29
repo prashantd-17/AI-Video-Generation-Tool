@@ -268,3 +268,39 @@ def test_engines_are_visually_distinct() -> None:
     for plan in plans:
         _cleanup(plan.project.projectId)
     assert all(v > 6.0 for v in diffs.values()), f"renderers look too similar: {diffs}"
+
+
+# ---------------------------------------------------------------------------
+# 4. A scenic shot has no cast; a named story always casts its actors
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "prompt,expect_cast",
+    [
+        ("Cinematic drone shot over dramatic mountain ridges at sunrise with low clouds in the valleys.", False),
+        ("Cinematic drone shot gliding low over a turquoise ocean at sunset, waves catching golden light.", False),
+        ("A time-lapse of a storm rolling across open water at sunset.", False),
+        ("Cinematic drone shot of a thunderstorm rolling across the ocean at sunset with a lonely lighthouse keeper.", True),
+        ("A curious fox named Finn and a shy owl named Hoot explore a glowing forest together.", True),
+        ("A little cloud named Nimbus learns to make rain.", True),
+    ],
+)
+def test_scenic_shots_have_no_cast(prompt: str, expect_cast: bool) -> None:
+    """Scenery nouns are not characters, and a landscape must not be staged with a placeholder figure."""
+    brief = analyse_prompt(prompt, "cinematic", "cinematic")
+    plan = generate_story_plan(
+        prompt=prompt, duration=10.0, category="cinematic", style="cinematic",
+        resolution="480x270", fps=12, quality_profile="low-resource",
+    )
+    cast_names = [c.name for c in plan.characters]
+    if expect_cast:
+        assert cast_names, f"expected a cast for: {prompt}"
+        assert plan.scenes[0].actions, "a cast member must be staged in at least one scene"
+    else:
+        assert brief.arc_shape == "scene"
+        assert not cast_names, f"landscape prompt was given a cast: {cast_names}"
+        for scene in plan.scenes:
+            assert scene.characters == [] and scene.actions == [] and scene.dialogue == []
+        # The place still has to carry the story, so narration is still written.
+        assert all(scene.narration.strip() for scene in plan.scenes)
