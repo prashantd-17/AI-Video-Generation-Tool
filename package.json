@@ -1,0 +1,38 @@
+{
+  "name": "movie-recap-studio",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Movie Recap Studio — Greenfield AI-Powered Movie Recap Production Suite",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "dev": "pnpm --parallel --filter @mrs/server --filter @mrs/worker --filter @mrs/web dev",
+    "dev:server": "pnpm --filter @mrs/server dev",
+    "dev:worker": "pnpm --filter @mrs/worker dev",
+    "dev:web": "pnpm --filter @mrs/web dev",
+    "build": "pnpm -r --workspace-concurrency=4 build",
+    "start": "node scripts/start-prod.mjs",
+    "test": "vitest run",
+    "test:unit": "vitest run tests/unit",
+    "test:integration": "vitest run tests/integration",
+    "test:providers": "vitest run tests/providers",
+    "health": "node scripts/healthcheck.mjs",
+    "package": "node scripts/package-zip.mjs",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}
