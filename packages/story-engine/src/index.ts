@@ -9,15 +9,35 @@ import type {
 } from '@mrs/shared';
 import { ProviderRegistry } from '@mrs/ai-providers';
 
+async function withProviderFallback<T>(
+  registry: ProviderRegistry,
+  capability: 'text' | 'vision',
+  preferredId: string,
+  operation: (provider: NonNullable<ReturnType<ProviderRegistry['get']>>) => Promise<T>
+): Promise<T> {
+  const candidates = registry.getAvailableProviders(capability, preferredId);
+  if (candidates.length === 0) {
+    throw new Error(`No configured provider implements the "${capability}" capability.`);
+  }
+  const failures: string[] = [];
+  for (const provider of candidates) {
+    try {
+      return await operation(provider);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      failures.push(`${provider.id}: ${message}`);
+    }
+  }
+  throw new Error(`All ${capability} providers failed: ${failures.join(' | ')}`);
+}
+
 export async function analyzeSceneFrames(
   scenes: SceneSegment[],
   registry: ProviderRegistry,
   visionProviderId = 'gemini'
 ): Promise<VisualFrameAnalysis[]> {
-  const visionProvider = registry.requireProvider('vision', visionProviderId);
-  if (!visionProvider.analyzeImage) {
-    throw new Error(`Provider "${visionProvider.id}" does not implement analyzeImage.`);
-  }
+  const visionProviders = registry.getAvailableProviders('vision', visionProviderId);
+  if (visionProviders.length === 0) throw new Error('No configured vision provider is available.');
 
   const candidates = scenes.filter((s) => !s.isBlackFrame && !s.isDuplicate && s.keyframePath);
   if (candidates.length === 0) {
@@ -29,10 +49,13 @@ export async function analyzeSceneFrames(
 
   for (const scene of sample) {
     const midSec = Number((scene.startSec + scene.durationSec / 2).toFixed(2));
-    const raw = await visionProvider.analyzeImage({
-      imagePath: scene.keyframePath!,
-      prompt:
-        'Analyze this movie frame. Return strict JSON with keys: characters (string[]), actions (string[]), location (string), objects (string[]), events (string[]), context (string), mood (string), visualQualityScore (0-1), confidence (0-1). Report only what is visibly supported.',
+    const raw = await withProviderFallback(registry, 'vision', visionProviderId, async (provider) => {
+      if (!provider.analyzeImage) throw new Error(`Provider "${provider.id}" has no image analysis method.`);
+      return provider.analyzeImage({
+        imagePath: scene.keyframePath!,
+        prompt:
+          'Analyze this movie frame. Return strict JSON with keys: characters (string[]), actions (string[]), location (string), objects (string[]), events (string[]), context (string), mood (string), visualQualityScore (0-1), confidence (0-1). Report only what is visibly supported.',
+      });
     });
 
     const parsed = JSON.parse(raw) as Partial<VisualFrameAnalysis>;
@@ -62,10 +85,8 @@ export async function buildStoryMap(
   registry: ProviderRegistry,
   textProviderId = 'gemini'
 ): Promise<StoryMap> {
-  const textProvider = registry.requireProvider('text', textProviderId);
-  if (!textProvider.generateText) {
-    throw new Error(`Provider "${textProvider.id}" does not implement generateText.`);
-  }
+  const textProviders = registry.getAvailableProviders('text', textProviderId);
+  if (textProviders.length === 0) throw new Error('No configured text-generation provider is available.');
 
   if (visualAnalyses.length === 0 && transcript.length === 0) {
     throw new Error('Cannot construct a story map without visual analysis or transcript evidence.');
@@ -82,12 +103,15 @@ export async function buildStoryMap(
     .map((t) => `[${t.startSec.toFixed(1)}s-${t.endSec.toFixed(1)}s] ${t.text}`)
     .join('\n');
 
-  const raw = await textProvider.generateText({
-    systemPrompt:
-      'You are an expert film story analyst. Construct a chronological StoryMap JSON grounded strictly in the provided visual analysis and transcript evidence. Never invent events or characters not supported by the evidence.',
-    prompt: `Project: ${projectTitle} (Duration: ${metadata.durationSec}s)\n\nVisual Analysis:\n${visualSummary}\n\nTranscript:\n${transcriptSummary || '(No dialogue transcript)'}\n\nReturn strict JSON: { "title": string, "genre": string, "logline": string, "centralConflict": string, "characters": [{ "name": string, "role": "protagonist"|"antagonist"|"supporting"|"unknown", "description": string, "relationships": string[] }], "events": [{ "id": string, "order": number, "beat": "setup"|"inciting_incident"|"rising_action"|"obstacle"|"discovery"|"twist"|"climax"|"resolution", "title": string, "summary": string, "startSec": number, "endSec": number, "sceneIds": string[], "characters": string[], "evidence": string, "confidence": number, "importanceScore": number }] }`,
-    jsonMode: true,
-    temperature: 0.25,
+  const raw = await withProviderFallback(registry, 'text', textProviderId, async (provider) => {
+    if (!provider.generateText) throw new Error(`Provider "${provider.id}" has no text generation method.`);
+    return provider.generateText({
+      systemPrompt:
+        'You are an expert film story analyst. Construct a chronological StoryMap JSON grounded strictly in the provided visual analysis and transcript evidence. Never invent events or characters not supported by the evidence.',
+      prompt: `Project: ${projectTitle} (Duration: ${metadata.durationSec}s)\n\nVisual Analysis:\n${visualSummary}\n\nTranscript:\n${transcriptSummary || '(No dialogue transcript)'}\n\nReturn strict JSON: { "title": string, "genre": string, "logline": string, "centralConflict": string, "characters": [{ "name": string, "role": "protagonist"|"antagonist"|"supporting"|"unknown", "description": string, "relationships": string[] }], "events": [{ "id": string, "order": number, "beat": "setup"|"inciting_incident"|"rising_action"|"obstacle"|"discovery"|"twist"|"climax"|"resolution", "title": string, "summary": string, "startSec": number, "endSec": number, "sceneIds": string[], "characters": string[], "evidence": string, "confidence": number, "importanceScore": number }] }`,
+      jsonMode: true,
+      temperature: 0.25,
+    });
   });
 
   const parsed = JSON.parse(raw) as Partial<StoryMap>;
@@ -145,12 +169,15 @@ export async function generateRecapScript(
     .map((e) => `${e.id} (${e.beat}, ${e.startSec.toFixed(1)}s-${e.endSec.toFixed(1)}s): ${e.summary}`)
     .join('\n');
 
-  const raw = await textProvider.generateText({
-    systemPrompt:
-      'You are a professional YouTube movie recap scriptwriter. Write an original, compelling narration script with a strong opening hook, clear chronological progression, character explanations, suspense, twists, climax, and satisfying conclusion. Never repeat sentences or fabricate plot points.',
-    prompt: `Title: ${storyMap.title}\nLanguage: ${options.language}\nStyle: ${options.narrationStyle}\nTarget Duration: ${effectiveTarget}s (~${targetWordCount} words total)\nShort-form: ${Boolean(options.isShort)}\n\nChronological Story Events:\n${eventsText}\n\nReturn strict JSON: { "title": string, "hook": string, "blocks": [{ "section": "hook"|"intro"|"body"|"twist"|"climax"|"ending", "storyEventId": string|null, "text": string }] }`,
-    jsonMode: true,
-    temperature: 0.65,
+  const raw = await withProviderFallback(registry, 'text', textProviderId, async (provider) => {
+    if (!provider.generateText) throw new Error(`Provider "${provider.id}" has no text generation method.`);
+    return provider.generateText({
+      systemPrompt:
+        'You are a professional YouTube movie recap scriptwriter. Write an original, compelling narration script with a strong opening hook, clear chronological progression, character explanations, suspense, twists, climax, and satisfying conclusion. Never repeat sentences or fabricate plot points.',
+      prompt: `Title: ${storyMap.title}\nLanguage: ${options.language}\nStyle: ${options.narrationStyle}\nTarget Duration: ${effectiveTarget}s (~${targetWordCount} words total)\nShort-form: ${Boolean(options.isShort)}\n\nChronological Story Events:\n${eventsText}\n\nReturn strict JSON: { "title": string, "hook": string, "blocks": [{ "section": "hook"|"intro"|"body"|"twist"|"climax"|"ending", "storyEventId": string|null, "text": string }] }`,
+      jsonMode: true,
+      temperature: 0.65,
+    });
   });
 
   const parsed = JSON.parse(raw) as {
