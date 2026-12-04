@@ -19,7 +19,7 @@ The application can run its media analysis and transcription locally, without pe
 - **Transcription:** Faster-Whisper on CPU (recommended for local quota-independent use). On an 8 GB RAM machine start with `base` + `int8`; `small` may be slower and use more memory.
 - **Vision:** Gemini is the default; Groq Qwen vision can be selected as an alternative and batches up to three scene frames per request. The story engine automatically tries other configured providers when a selected provider fails.
 - **Story/script text:** Gemini is the default with Groq as a configured fallback.
-- **Speech:** Edge TTS remains the default online TTS. It is a free community CLI integration, not a guaranteed unlimited or contractual service. A local/offline Hindi TTS provider can be configured separately when available.
+- **Speech:** Edge TTS remains the default online TTS. It is a free community CLI integration, not a guaranteed unlimited or contractual service. **Piper TTS** is available as an optional local/offline provider; install `python -m pip install piper-tts`, download a Hindi Piper `.onnx` voice model, and set `PIPER_MODEL_PATH`.
 
 Cloud provider free quotas are account-specific and can change. This project does not claim unlimited hosted API access; local Faster-Whisper avoids hosted transcription quotas.
 
