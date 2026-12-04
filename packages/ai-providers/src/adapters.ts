@@ -12,6 +12,7 @@ import type {
   TextGenerationRequest,
   TranscriptionRequest,
   VisionAnalysisRequest,
+  VisionBatchAnalysisRequest,
 } from './types.js';
 
 function hasCli(cmd: string): boolean {
@@ -203,6 +204,44 @@ export class GroqProvider implements AIProviderAdapter {
     };
     const text = data.choices?.[0]?.message?.content ?? '';
     if (!text.trim()) throw new Error('Groq returned an empty response');
+    return text;
+  }
+
+  async analyzeImages(req: VisionBatchAnalysisRequest): Promise<string> {
+    const apiKey = process.env.GROQ_API_KEY?.trim();
+    if (!apiKey) throw new Error('GROQ_API_KEY is not configured');
+    if (req.images.length === 0 || req.images.length > 3) {
+      throw new Error('Groq vision batch must contain between 1 and 3 images.');
+    }
+    const model = process.env.GROQ_VISION_MODEL || 'qwen/qwen3.8-27b';
+    const content: Array<Record<string, unknown>> = [{ type: 'text', text: req.prompt }];
+    for (const item of req.images) {
+      if (!fs.existsSync(item.imagePath)) throw new Error(`Vision image not found: ${item.imagePath}`);
+      const imageBase64 = fs.readFileSync(item.imagePath).toString('base64');
+      const mimeType = /\.png$/i.test(item.imagePath) ? 'image/png' : 'image/jpeg';
+      content.push({
+        type: 'image_url',
+        image_url: { url: `data:${mimeType};base64,${imageBase64}` },
+      });
+    }
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({
+        model,
+        messages: [{ role: 'user', content }],
+        temperature: 0.2,
+        max_tokens: 2500,
+        response_format: { type: 'json_object' },
+      }),
+    });
+    if (!res.ok) {
+      const detail = (await res.text()).slice(0, 500);
+      throw new Error(`Groq batched vision failed (HTTP ${res.status}): ${detail}`);
+    }
+    const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    const text = data.choices?.[0]?.message?.content ?? '';
+    if (!text.trim()) throw new Error('Groq batched vision returned an empty response');
     return text;
   }
 
