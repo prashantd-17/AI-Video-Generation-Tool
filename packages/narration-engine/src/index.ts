@@ -50,6 +50,8 @@ export async function generateNarrationForScript(
     voicePreset: string;
     language: string;
     minTempo?: number;
+    preserveSourceTimestamps?: boolean;
+    timelineOffsetSec?: number;
   },
   registry: ProviderRegistry
 ): Promise<NarrationBuildResult> {
@@ -74,7 +76,7 @@ export async function generateNarrationForScript(
       outputPath: rawPath,
     });
 
-    let finalBlockPath = rawPath;
+    let finalBlockPath = result.outputPath;
     let finalDuration = result.durationSec;
     let tempoApplied = 1.0;
 
@@ -129,7 +131,42 @@ export async function generateNarrationForScript(
   }
 
   const masterAudioPath = path.join(outputDir, 'narration-master.m4a');
-  if (blockFiles.length === 1) {
+  if (options.preserveSourceTimestamps && script.blocks.every((block) => typeof block.sourceStartSec === 'number')) {
+    const offset = Math.max(0, options.timelineOffsetSec ?? 0);
+    const inputs = blockFiles.flatMap((file) => ['-i', file]);
+    const filters: string[] = [];
+    const labels: string[] = [];
+    for (let i = 0; i < blockFiles.length; i++) {
+      const sourceStart = Math.max(0, (script.blocks[i].sourceStartSec ?? 0) - offset);
+      const delayMs = Math.round(sourceStart * 1000);
+      const label = `voice${i}`;
+      filters.push(`[${i}:a]adelay=${delayMs}|${delayMs}[${label}]`);
+      labels.push(`[${label}]`);
+    }
+    filters.push(`${labels.join('')}amix=inputs=${labels.length}:duration=longest:normalize=0,alimiter=limit=0.95[aout]`);
+    await runFfmpeg([
+      ...inputs,
+      '-filter_complex',
+      filters.join(';'),
+      '-map',
+      '[aout]',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '160k',
+      '-y',
+      masterAudioPath,
+    ]);
+    const finalEnd = Math.max(0, ...updatedBlocks.map((block) => (block.sourceEndSec ?? 0) - offset));
+    cursorSec = finalEnd;
+    for (let i = 0; i < updatedBlocks.length; i++) {
+      const block = updatedBlocks[i];
+      const startSec = Math.max(0, (block.sourceStartSec ?? 0) - offset);
+      const endSec = startSec + (block.actualDurationSec ?? 0);
+      updatedBlocks[i] = { ...block, startSec: Number(startSec.toFixed(3)), endSec: Number(endSec.toFixed(3)) };
+      timingReport[i] = { ...timingReport[i], startSec: Number(startSec.toFixed(3)), endSec: Number(endSec.toFixed(3)) };
+    }
+  } else if (blockFiles.length === 1) {
     await runFfmpeg(['-i', blockFiles[0], '-c:a', 'aac', '-b:a', '160k', '-y', masterAudioPath]);
   } else {
     const listPath = path.join(outputDir, 'concat-list.txt');
@@ -175,10 +212,8 @@ export async function rewriteTranscriptForVoiceChange(
     throw new Error('Cannot rewrite narration: transcript has no segments.');
   }
 
-  const textProvider = registry.requireProvider('text', config.textProvider);
-  if (!textProvider.generateText) {
-    throw new Error(`Provider "${textProvider.id}" does not implement generateText.`);
-  }
+  const textProviders = registry.getAvailableProviders('text', config.textProvider);
+  if (textProviders.length === 0) throw new Error('No configured text-generation provider is available for transcript rewriting.');
 
   const blocks: NarrationBlock[] = [];
 
@@ -199,12 +234,23 @@ export async function rewriteTranscriptForVoiceChange(
       ? 'Occasional scene-appropriate colloquial profanity is permitted if natural.'
       : 'Strictly exclude all gaalis/profanity while keeping colloquial energy.';
 
-    const rewritten = await textProvider.generateText({
-      systemPrompt: `You are a professional voiceover dubbing writer. ${styleInstruction} ${gaaliInstruction} Match the spoken length of the original segment closely. Return ONLY the rewritten line.`,
-      prompt: `Original (${(seg.endSec - seg.startSec).toFixed(1)}s): ${mappedSource}`,
-      temperature: 0.5,
-      maxTokens: 256,
-    });
+    let rewritten = '';
+    const failures: string[] = [];
+    for (const provider of textProviders) {
+      try {
+        if (!provider.generateText) throw new Error('Provider has no text generation method.');
+        rewritten = await provider.generateText({
+          systemPrompt: `You are a professional voiceover dubbing writer. ${styleInstruction} ${gaaliInstruction} Match the spoken length of the original segment closely. Return ONLY the rewritten line.`,
+          prompt: `Original (${(seg.endSec - seg.startSec).toFixed(1)}s): ${mappedSource}`,
+          temperature: 0.5,
+          maxTokens: 256,
+        });
+        break;
+      } catch (error) {
+        failures.push(`${provider.id}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (!rewritten.trim()) throw new Error(`All text providers failed while rewriting transcript segment ${i + 1}: ${failures.join(' | ')}`);
 
     let text = applyCharacterNameMapping(rewritten.trim(), config.characterNameMap);
     const gaaliCheck = validateHindiGaalis(text, config.allowGaalis);

@@ -2,13 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { VerificationCheck, VerificationReport } from '@mrs/shared';
 import { runFfmpeg } from './binaries.js';
-import { inspectMedia } from './inspect.js';
+import { inspectMedia, probeAudioDuration } from './inspect.js';
 
 export interface VerifyOptions {
   expectedDurationSec?: number;
   maxDurationSec?: number;
   subtitleSrtPath?: string | null;
   narrationDurationSec?: number;
+  narrationAudioPath?: string;
 }
 
 export async function verifyOutputVideo(
@@ -125,28 +126,63 @@ export async function verifyOutputVideo(
     details: audioPeakDb !== null ? `Max peak ${audioPeakDb} dB` : 'Peak not measured',
   });
 
-  // Real measured narration coverage (non-silent audio ratio)
-  const measuredNarrationRatio = options.narrationDurationSec
-    ? Math.min(1, Number((options.narrationDurationSec / Math.max(meta.durationSec, 0.1)).toFixed(3)))
-    : Math.max(0, Number((1 - silentTotalSec / Math.max(meta.durationSec, 0.1)).toFixed(3)));
-
+  // Measure silence on the narration-only master track, not on the final mix (which may contain music).
+  let measuredNarrationRatio = 0;
+  const narrationPath = options.narrationAudioPath && fs.existsSync(options.narrationAudioPath)
+    ? options.narrationAudioPath
+    : videoPath;
+  try {
+    const audioDuration = options.narrationAudioPath && fs.existsSync(options.narrationAudioPath)
+      ? await probeAudioDuration(options.narrationAudioPath)
+      : meta.durationSec;
+    const audioScan = await runFfmpeg(
+      ['-i', narrationPath, '-af', 'silencedetect=noise=-42dB:d=0.5', '-f', 'null', '-'],
+      { timeoutMs: 180_000 }
+    );
+    let silentSec = 0;
+    const silenceRegex = /silence_duration:\\s*([0-9.]+)/g;
+    let silenceMatch: RegExpExecArray | null;
+    while ((silenceMatch = silenceRegex.exec(audioScan.stderr)) !== null) silentSec += Number(silenceMatch[1]);
+    measuredNarrationRatio = Math.max(0, Math.min(1, Number((1 - silentSec / Math.max(audioDuration, 0.1)).toFixed(3))));
+  } catch {
+    measuredNarrationRatio = Math.max(0, Number((1 - silentTotalSec / Math.max(meta.durationSec, 0.1)).toFixed(3)));
+  }
   checks.push({
     name: 'narration_coverage',
-    passed: measuredNarrationRatio >= 0.5,
-    details: `Measured narration coverage ${(measuredNarrationRatio * 100).toFixed(1)}% (${silentIntervalCount} silent intervals)`,
+    passed: measuredNarrationRatio >= 0.35,
+    details: `Measured non-silent narration ratio ${(measuredNarrationRatio * 100).toFixed(1)}% (${silentIntervalCount} final-mix silent intervals)`,
   });
 
-  // Real measured caption coverage from SRT if provided
+  // Calculate the union of subtitle cue intervals, avoiding double-counting overlaps.
   let captionCoverageRatio = 0;
   if (options.subtitleSrtPath && fs.existsSync(options.subtitleSrtPath)) {
     const srt = fs.readFileSync(options.subtitleSrtPath, 'utf8');
-    const cueMatches = srt.match(/\d{2}:\d{2}:\d{2},\d{3}\s+-->\s+\d{2}:\d{2}:\d{2},\d{3}/g);
-    const cueCount = cueMatches ? cueMatches.length : 0;
-    captionCoverageRatio = cueCount > 0 ? 1.0 : 0;
+    const timestampToSeconds = (value: string) => {
+      const match = value.match(/(\\d{2}):(\\d{2}):(\\d{2}),(\\d{3})/);
+      return match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) + Number(match[4]) / 1000 : null;
+    };
+    const intervals: Array<[number, number]> = [];
+    const cueRegex = /(\\d{2}:\\d{2}:\\d{2},\\d{3})\\s+-->\\s+(\\d{2}:\\d{2}:\\d{2},\\d{3})/g;
+    let cue: RegExpExecArray | null;
+    while ((cue = cueRegex.exec(srt)) !== null) {
+      const start = timestampToSeconds(cue[1]);
+      const end = timestampToSeconds(cue[2]);
+      if (start !== null && end !== null && end > start) intervals.push([start, end]);
+    }
+    intervals.sort((a, b) => a[0] - b[0]);
+    let covered = 0;
+    let current: [number, number] | null = null;
+    for (const interval of intervals) {
+      if (!current) current = [...interval];
+      else if (interval[0] <= current[1]) current[1] = Math.max(current[1], interval[1]);
+      else { covered += current[1] - current[0]; current = [...interval]; }
+    }
+    if (current) covered += current[1] - current[0];
+    captionCoverageRatio = Number(Math.min(1, covered / Math.max(meta.durationSec, 0.1)).toFixed(3));
     checks.push({
       name: 'caption_coverage',
-      passed: cueCount > 0,
-      details: `${cueCount} subtitle cue(s) verified in SRT`,
+      passed: captionCoverageRatio >= 0.2,
+      details: `${intervals.length} subtitle cue(s) cover ${(captionCoverageRatio * 100).toFixed(1)}% of the output timeline`,
     });
   }
 

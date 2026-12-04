@@ -9,6 +9,7 @@ import {
 } from '@mrs/editing-engine';
 import {
   detectScenes,
+  extractTranscriptionAudio,
   generateContactSheet,
   inspectMedia,
   verifyOutputVideo,
@@ -42,6 +43,28 @@ export interface PipelineContext {
   queue: JobQueue;
   registry: ProviderRegistry;
   storageDir: string;
+}
+
+async function transcribeWithFallback(
+  registry: ProviderRegistry,
+  mediaPath: string,
+  language = 'auto',
+  preferredProviderId = 'whisper'
+): Promise<TranscriptSegment[]> {
+  const providers = registry.getAvailableProviders('transcription', preferredProviderId);
+  if (providers.length === 0) throw new Error('No configured transcription provider is available.');
+  const failures: string[] = [];
+  for (const provider of providers) {
+    try {
+      if (!provider.transcribe) throw new Error('Provider has no transcription implementation.');
+      const transcript = await provider.transcribe({ mediaPath, language });
+      if (transcript.length === 0) throw new Error('Provider returned no timestamped segments.');
+      return transcript;
+    } catch (error) {
+      failures.push(`${provider.id}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  throw new Error(`All transcription providers failed: ${failures.join(' | ')}`);
 }
 
 function resolveMusicAsset(storageDir: string, requestedTrack?: string | null): string | null {
@@ -125,9 +148,15 @@ async function runMovieRecapPipeline(
   ctx.queue.markStageCompleted(job.id, 'visual_analysis');
 
   ctx.queue.updateProgress(job.id, 'story_generation', 'story_mapping', 42, 'Constructing chronological story map');
-  const transcript: TranscriptSegment[] = project.transcriptJson
+  let transcript: TranscriptSegment[] = project.transcriptJson
     ? (JSON.parse(project.transcriptJson) as TranscriptSegment[])
     : [];
+  if (transcript.length === 0) {
+    ctx.queue.updateProgress(job.id, 'transcribing', 'source_transcription', 36, 'Transcribing source audio with local/cloud fallback');
+    const audioPath = await extractTranscriptionAudio(sourcePath, path.join(jobDir, 'source-audio-16k.wav'));
+    transcript = await transcribeWithFallback(ctx.registry, audioPath, 'auto');
+    ctx.queue.updateProject(project.id, { transcriptJson: JSON.stringify(transcript) });
+  }
   const storyMap: StoryMap = project.storyMapJson
     ? (JSON.parse(project.storyMapJson) as StoryMap)
     : await buildStoryMap(project.name, metadata, visualAnalyses, transcript, ctx.registry, config.textProvider);
@@ -232,6 +261,7 @@ async function runMovieRecapPipeline(
     expectedDurationSec: narrationResult.totalDurationSec,
     subtitleSrtPath: subtitleExportPath,
     narrationDurationSec: narrationResult.totalDurationSec,
+    narrationAudioPath: narrationResult.masterAudioPath,
   });
 
   const qualityReportPath = path.join(exportsDir, 'quality-report.json');
@@ -290,7 +320,15 @@ async function runShortsStudioPipeline(
   ctx.queue.updateProject(project.id, { visualAnalysisJson: JSON.stringify(visualAnalyses) });
 
   ctx.queue.updateProgress(job.id, 'story_generation', 'story_mapping', 46, 'Building condensed Shorts story map');
-  const storyMap = await buildStoryMap(project.name, metadata, visualAnalyses, [], ctx.registry, config.textProvider);
+  let transcript: TranscriptSegment[] = project.transcriptJson
+    ? (JSON.parse(project.transcriptJson) as TranscriptSegment[])
+    : [];
+  if (transcript.length === 0) {
+    const audioPath = await extractTranscriptionAudio(sourcePath, path.join(jobDir, 'shorts-source-audio-16k.wav'));
+    transcript = await transcribeWithFallback(ctx.registry, audioPath, 'auto');
+    ctx.queue.updateProject(project.id, { transcriptJson: JSON.stringify(transcript) });
+  }
+  const storyMap = await buildStoryMap(project.name, metadata, visualAnalyses, transcript, ctx.registry, config.textProvider);
   ctx.queue.updateProject(project.id, { storyMapJson: JSON.stringify(storyMap) });
 
   const configuredCeiling =
@@ -368,6 +406,7 @@ async function runShortsStudioPipeline(
     maxDurationSec: configuredCeiling,
     subtitleSrtPath: subtitleExportPath,
     narrationDurationSec: narrationResult.totalDurationSec,
+    narrationAudioPath: narrationResult.masterAudioPath,
   });
 
   const qualityReportPath = path.join(exportsDir, 'quality-report.json');
@@ -409,17 +448,8 @@ async function runChangeShortVoicePipeline(
     : [];
 
   if (transcript.length === 0) {
-    const sttProvider = ctx.registry.requireProvider('transcription', config.transcriptionProvider);
-    if (!sttProvider.transcribe) {
-      throw new Error(`Provider "${sttProvider.id}" does not implement transcribe.`);
-    }
-    transcript = await sttProvider.transcribe({
-      mediaPath: sourcePath,
-      language: config.sourceLanguage,
-    });
-    if (transcript.length === 0) {
-      throw new Error('Transcription returned zero segments.');
-    }
+    const audioPath = await extractTranscriptionAudio(sourcePath, path.join(jobDir, 'voice-source-audio-16k.wav'));
+    transcript = await transcribeWithFallback(ctx.registry, audioPath, config.sourceLanguage, config.transcriptionProvider);
   }
   ctx.queue.updateProject(project.id, { transcriptJson: JSON.stringify(transcript) });
 
@@ -436,6 +466,8 @@ async function runChangeShortVoicePipeline(
       voicePreset: config.voicePreset,
       language: config.outputLanguage,
       minTempo: config.voxcpm2MinTempo,
+      preserveSourceTimestamps: true,
+      timelineOffsetSec: config.removeIntroFramesSec,
     },
     ctx.registry
   );
@@ -463,6 +495,7 @@ async function runChangeShortVoicePipeline(
   ctx.queue.updateProgress(job.id, 'verification', 'output_verification', 96, 'Verifying voice-replaced MP4');
   const verification = await verifyOutputVideo(outputMp4, {
     narrationDurationSec: narrationResult.totalDurationSec,
+    narrationAudioPath: narrationResult.masterAudioPath,
   });
 
   const qualityReportPath = path.join(exportsDir, 'quality-report.json');

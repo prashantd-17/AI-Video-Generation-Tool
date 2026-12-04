@@ -5,6 +5,7 @@ import {
   GeminiProvider,
   GroqProvider,
   LocalWhisperProvider,
+  PiperTtsProvider,
   VoiceStudioProvider,
   VoxCpm2Provider,
 } from './adapters.js';
@@ -13,10 +14,11 @@ export class ProviderRegistry {
   private providers = new Map<string, AIProviderAdapter>();
 
   constructor() {
-    this.register(new GeminiProvider());
-    this.register(new GroqProvider());
     this.register(new LocalWhisperProvider());
+    this.register(new GroqProvider());
+    this.register(new GeminiProvider());
     this.register(new EdgeTtsProvider());
+    this.register(new PiperTtsProvider());
     this.register(new VoiceStudioProvider());
     this.register(new FishAudioProvider());
     this.register(new VoxCpm2Provider());
@@ -32,6 +34,23 @@ export class ProviderRegistry {
 
   listStatuses(): ProviderStatus[] {
     return Array.from(this.providers.values()).map((p) => p.getStatus());
+  }
+
+  /** Preferred provider first, followed by other configured providers implementing the capability. */
+  getAvailableProviders(capability: ProviderCapability, preferredId?: string): AIProviderAdapter[] {
+    const candidates = Array.from(this.providers.values()).filter(
+      (provider) => provider.capabilities.includes(capability) &&
+        typeof (capability === 'text' ? provider.generateText
+          : capability === 'vision' ? (provider.analyzeImage || provider.analyzeImages)
+          : capability === 'transcription' ? provider.transcribe
+          : provider.generateSpeech) === 'function' &&
+        provider.getStatus().available
+    );
+    return candidates.sort((a, b) => {
+      if (a.id === preferredId) return -1;
+      if (b.id === preferredId) return 1;
+      return 0;
+    });
   }
 
   /**
