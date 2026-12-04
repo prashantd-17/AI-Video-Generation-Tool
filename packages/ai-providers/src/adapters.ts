@@ -25,7 +25,7 @@ function hasCli(cmd: string): boolean {
 export class GeminiProvider implements AIProviderAdapter {
   id = 'gemini';
   name = 'Google Gemini';
-  capabilities: AIProviderAdapter['capabilities'] = ['text', 'vision', 'transcription'];
+  capabilities: AIProviderAdapter['capabilities'] = ['text', 'vision'];
   freeTier = true;
 
   getStatus(): ProviderStatus {
