@@ -9,6 +9,7 @@ import {
 } from '@mrs/editing-engine';
 import {
   detectScenes,
+  extractTranscriptionAudio,
   generateContactSheet,
   inspectMedia,
   verifyOutputVideo,
@@ -125,9 +126,20 @@ async function runMovieRecapPipeline(
   ctx.queue.markStageCompleted(job.id, 'visual_analysis');
 
   ctx.queue.updateProgress(job.id, 'story_generation', 'story_mapping', 42, 'Constructing chronological story map');
-  const transcript: TranscriptSegment[] = project.transcriptJson
+  let transcript: TranscriptSegment[] = project.transcriptJson
     ? (JSON.parse(project.transcriptJson) as TranscriptSegment[])
     : [];
+  if (transcript.length === 0) {
+    const sttProvider = ctx.registry.requireProvider('transcription', 'auto');
+    if (!sttProvider.transcribe) {
+      throw new Error(`Provider "${sttProvider.id}" advertises transcription but has no transcribe implementation.`);
+    }
+    ctx.queue.updateProgress(job.id, 'transcribing', 'source_transcription', 36, `Transcribing source audio with ${sttProvider.name}`);
+    const audioPath = await extractTranscriptionAudio(sourcePath, path.join(jobDir, 'source-audio-16k.wav'));
+    transcript = await sttProvider.transcribe({ mediaPath: audioPath, language: 'auto' });
+    if (transcript.length === 0) throw new Error('Source transcription returned no timestamped segments.');
+    ctx.queue.updateProject(project.id, { transcriptJson: JSON.stringify(transcript) });
+  }
   const storyMap: StoryMap = project.storyMapJson
     ? (JSON.parse(project.storyMapJson) as StoryMap)
     : await buildStoryMap(project.name, metadata, visualAnalyses, transcript, ctx.registry, config.textProvider);
@@ -290,7 +302,18 @@ async function runShortsStudioPipeline(
   ctx.queue.updateProject(project.id, { visualAnalysisJson: JSON.stringify(visualAnalyses) });
 
   ctx.queue.updateProgress(job.id, 'story_generation', 'story_mapping', 46, 'Building condensed Shorts story map');
-  const storyMap = await buildStoryMap(project.name, metadata, visualAnalyses, [], ctx.registry, config.textProvider);
+  let transcript: TranscriptSegment[] = project.transcriptJson
+    ? (JSON.parse(project.transcriptJson) as TranscriptSegment[])
+    : [];
+  if (transcript.length === 0) {
+    const sttProvider = ctx.registry.requireProvider('transcription', 'auto');
+    if (!sttProvider.transcribe) throw new Error(`Provider "${sttProvider.id}" has no transcription implementation.`);
+    const audioPath = await extractTranscriptionAudio(sourcePath, path.join(jobDir, 'shorts-source-audio-16k.wav'));
+    transcript = await sttProvider.transcribe({ mediaPath: audioPath, language: 'auto' });
+    if (transcript.length === 0) throw new Error('Shorts source transcription returned no timestamped segments.');
+    ctx.queue.updateProject(project.id, { transcriptJson: JSON.stringify(transcript) });
+  }
+  const storyMap = await buildStoryMap(project.name, metadata, visualAnalyses, transcript, ctx.registry, config.textProvider);
   ctx.queue.updateProject(project.id, { storyMapJson: JSON.stringify(storyMap) });
 
   const configuredCeiling =
@@ -413,8 +436,9 @@ async function runChangeShortVoicePipeline(
     if (!sttProvider.transcribe) {
       throw new Error(`Provider "${sttProvider.id}" does not implement transcribe.`);
     }
+    const audioPath = await extractTranscriptionAudio(sourcePath, path.join(jobDir, 'voice-source-audio-16k.wav'));
     transcript = await sttProvider.transcribe({
-      mediaPath: sourcePath,
+      mediaPath: audioPath,
       language: config.sourceLanguage,
     });
     if (transcript.length === 0) {
