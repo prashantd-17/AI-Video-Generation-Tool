@@ -318,16 +318,20 @@ export class GroqProvider implements AIProviderAdapter {
   }
 }
 
+let fasterWhisperAvailable: boolean | null = null;
+
 function hasFasterWhisper(): boolean {
+  if (fasterWhisperAvailable !== null) return fasterWhisperAvailable;
   try {
     execFileSync(process.env.PYTHON_PATH || 'python', ['-c', 'import faster_whisper'], {
       stdio: 'ignore',
       timeout: 8000,
     });
-    return true;
+    fasterWhisperAvailable = true;
   } catch {
-    return false;
+    fasterWhisperAvailable = false;
   }
+  return fasterWhisperAvailable;
 }
 
 export class LocalWhisperProvider implements AIProviderAdapter {
