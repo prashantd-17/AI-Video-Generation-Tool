@@ -279,6 +279,18 @@ export class GroqProvider implements AIProviderAdapter {
   }
 }
 
+function hasFasterWhisper(): boolean {
+  try {
+    execFileSync(process.env.PYTHON_PATH || 'python', ['-c', 'import faster_whisper'], {
+      stdio: 'ignore',
+      timeout: 8000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class LocalWhisperProvider implements AIProviderAdapter {
   id = 'whisper';
   name = 'Local Whisper CLI';
@@ -286,7 +298,7 @@ export class LocalWhisperProvider implements AIProviderAdapter {
   freeTier = true;
 
   getStatus(): ProviderStatus {
-    const installed = hasCli('whisper');
+    const installed = hasFasterWhisper() || hasCli('whisper');
     return {
       id: this.id,
       name: this.name,
@@ -304,24 +316,33 @@ export class LocalWhisperProvider implements AIProviderAdapter {
   }
 
   async testConnection(): Promise<{ ok: boolean; details: string }> {
-    const ok = hasCli('whisper');
-    return { ok, details: ok ? 'whisper CLI is available' : 'whisper CLI not found on PATH' };
+    const fast = hasFasterWhisper();
+    const cli = hasCli('whisper');
+    return { ok: fast || cli, details: fast ? 'faster-whisper Python package is available' : cli ? 'OpenAI Whisper CLI is available (slower fallback)' : 'Install faster-whisper or openai-whisper to enable local transcription' };
   }
 
   async transcribe(req: TranscriptionRequest): Promise<TranscriptSegment[]> {
-    if (!hasCli('whisper')) {
-      throw new Error('Local Whisper is unavailable. Install openai-whisper or configure another transcription provider.');
+    if (!hasFasterWhisper() && !hasCli('whisper')) {
+      throw new Error('Local Whisper is unavailable. Install faster-whisper (recommended) or openai-whisper.');
     }
     if (!fs.existsSync(req.mediaPath)) throw new Error(`Media file not found: ${req.mediaPath}`);
 
     const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mrs-whisper-'));
     try {
       const model = process.env.WHISPER_MODEL || 'base';
-      const args = [req.mediaPath, '--model', model, '--output_format', 'json', '--output_dir', outputDir, '--task', 'transcribe'];
-      if (req.language && req.language !== 'auto') args.push('--language', req.language);
-      execFileSync('whisper', args, { timeout: 60 * 60 * 1000, stdio: 'pipe', maxBuffer: 16 * 1024 * 1024 });
-
-      const jsonPath = path.join(outputDir, `${path.parse(req.mediaPath).name}.json`);
+      const jsonPath = path.join(outputDir, 'transcript.json');
+      if (hasFasterWhisper()) {
+        const scriptPath = process.env.FASTER_WHISPER_SCRIPT || path.resolve(process.cwd(), 'scripts', 'faster_whisper_transcribe.py');
+        if (!fs.existsSync(scriptPath)) throw new Error(`Faster-Whisper runner not found: ${scriptPath}`);
+        const args = [scriptPath, req.mediaPath, jsonPath, model, process.env.WHISPER_COMPUTE || 'int8', req.language || 'auto'];
+        execFileSync(process.env.PYTHON_PATH || 'python', args, { timeout: 60 * 60 * 1000, stdio: 'pipe', maxBuffer: 16 * 1024 * 1024 });
+      } else {
+        const args = [req.mediaPath, '--model', model, '--output_format', 'json', '--output_dir', outputDir, '--task', 'transcribe'];
+        if (req.language && req.language !== 'auto') args.push('--language', req.language);
+        execFileSync('whisper', args, { timeout: 60 * 60 * 1000, stdio: 'pipe', maxBuffer: 16 * 1024 * 1024 });
+        const whisperJson = path.join(outputDir, `${path.parse(req.mediaPath).name}.json`);
+        if (fs.existsSync(whisperJson)) fs.copyFileSync(whisperJson, jsonPath);
+      }
       if (!fs.existsSync(jsonPath)) throw new Error('Whisper completed but did not produce its JSON transcript.');
       const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf8')) as {
         segments?: Array<{ start: number; end: number; text: string }>;
