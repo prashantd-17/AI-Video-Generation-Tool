@@ -32,6 +32,11 @@ export interface VisionAnalysisRequest {
   prompt: string;
 }
 
+export interface VisionBatchAnalysisRequest {
+  images: Array<{ imagePath: string; sceneId: string; timestampSec: number }>;
+  prompt: string;
+}
+
 export interface TranscriptionRequest {
   mediaPath: string;
   language?: string;
@@ -61,6 +66,7 @@ export interface AIProviderAdapter {
   testConnection(): Promise<{ ok: boolean; details: string }>;
   generateText?(req: TextGenerationRequest): Promise<string>;
   analyzeImage?(req: VisionAnalysisRequest): Promise<string>;
+  analyzeImages?(req: VisionBatchAnalysisRequest): Promise<string>;
   transcribe?(req: TranscriptionRequest): Promise<TranscriptSegment[]>;
   generateSpeech?(req: SpeechGenerationRequest): Promise<SpeechGenerationResult>;
 }
