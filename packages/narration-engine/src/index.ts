@@ -50,6 +50,8 @@ export async function generateNarrationForScript(
     voicePreset: string;
     language: string;
     minTempo?: number;
+    preserveSourceTimestamps?: boolean;
+    timelineOffsetSec?: number;
   },
   registry: ProviderRegistry
 ): Promise<NarrationBuildResult> {
@@ -129,7 +131,42 @@ export async function generateNarrationForScript(
   }
 
   const masterAudioPath = path.join(outputDir, 'narration-master.m4a');
-  if (blockFiles.length === 1) {
+  if (options.preserveSourceTimestamps && script.blocks.every((block) => typeof block.sourceStartSec === 'number')) {
+    const offset = Math.max(0, options.timelineOffsetSec ?? 0);
+    const inputs = blockFiles.flatMap((file) => ['-i', file]);
+    const filters: string[] = [];
+    const labels: string[] = [];
+    for (let i = 0; i < blockFiles.length; i++) {
+      const sourceStart = Math.max(0, (script.blocks[i].sourceStartSec ?? 0) - offset);
+      const delayMs = Math.round(sourceStart * 1000);
+      const label = `voice${i}`;
+      filters.push(`[${i}:a]adelay=${delayMs}|${delayMs}[${label}]`);
+      labels.push(`[${label}]`);
+    }
+    filters.push(`${labels.join('')}amix=inputs=${labels.length}:duration=longest:normalize=0,alimiter=limit=0.95[aout]`);
+    await runFfmpeg([
+      ...inputs,
+      '-filter_complex',
+      filters.join(';'),
+      '-map',
+      '[aout]',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '160k',
+      '-y',
+      masterAudioPath,
+    ]);
+    const finalEnd = Math.max(0, ...updatedBlocks.map((block) => (block.sourceEndSec ?? 0) - offset));
+    cursorSec = finalEnd;
+    for (let i = 0; i < updatedBlocks.length; i++) {
+      const block = updatedBlocks[i];
+      const startSec = Math.max(0, (block.sourceStartSec ?? 0) - offset);
+      const endSec = startSec + (block.actualDurationSec ?? 0);
+      updatedBlocks[i] = { ...block, startSec: Number(startSec.toFixed(3)), endSec: Number(endSec.toFixed(3)) };
+      timingReport[i] = { ...timingReport[i], startSec: Number(startSec.toFixed(3)), endSec: Number(endSec.toFixed(3)) };
+    }
+  } else if (blockFiles.length === 1) {
     await runFfmpeg(['-i', blockFiles[0], '-c:a', 'aac', '-b:a', '160k', '-y', masterAudioPath]);
   } else {
     const listPath = path.join(outputDir, 'concat-list.txt');
