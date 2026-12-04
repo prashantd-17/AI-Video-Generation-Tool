@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { probeAudioDuration } from '@mrs/media-engine';
 import type { TranscriptSegment } from '@mrs/shared';
 import type {
@@ -103,6 +104,7 @@ export class GeminiProvider implements AIProviderAdapter {
 
     const model = process.env.GEMINI_VISION_MODEL || process.env.GEMINI_TEXT_MODEL || 'gemini-2.5-flash';
     const imageBase64 = fs.readFileSync(req.imagePath).toString('base64');
+    const mimeType = /\.png$/i.test(req.imagePath) ? 'image/png' : 'image/jpeg';
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
     const res = await fetch(url, {
@@ -114,7 +116,7 @@ export class GeminiProvider implements AIProviderAdapter {
             role: 'user',
             parts: [
               { text: req.prompt },
-              { inlineData: { mimeType: 'image/jpeg', data: imageBase64 } },
+              { inlineData: { mimeType, data: imageBase64 } },
             ],
           },
         ],
@@ -211,7 +213,7 @@ export class GroqProvider implements AIProviderAdapter {
 
     const model = process.env.GROQ_VISION_MODEL || 'qwen/qwen3.8-27b';
     const imageBase64 = fs.readFileSync(req.imagePath).toString('base64');
-    const mimeType = /\\.png$/i.test(req.imagePath) ? 'image/png' : 'image/jpeg';
+    const mimeType = /\.png$/i.test(req.imagePath) ? 'image/png' : 'image/jpeg';
     const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
@@ -312,7 +314,7 @@ export class LocalWhisperProvider implements AIProviderAdapter {
     }
     if (!fs.existsSync(req.mediaPath)) throw new Error(`Media file not found: ${req.mediaPath}`);
 
-    const outputDir = fs.mkdtempSync(path.join(process.env.TEMP || process.env.TMP || '/tmp', 'mrs-whisper-'));
+    const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mrs-whisper-'));
     try {
       const model = process.env.WHISPER_MODEL || 'base';
       const args = [req.mediaPath, '--model', model, '--output_format', 'json', '--output_dir', outputDir, '--task', 'transcribe'];
