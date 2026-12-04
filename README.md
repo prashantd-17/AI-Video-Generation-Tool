@@ -13,12 +13,29 @@ A clean, authoritative, production-ready AI movie recap production suite with th
 - Zero silent provider substitution; explicit connection verification via `POST /api/providers/:id/test`.
 - All verification metrics are measured directly from FFprobe/FFmpeg output.
 
+## Free / Local AI Setup
+
+The application can run its media analysis and transcription locally, without per-request cloud charges:
+- **Transcription:** Faster-Whisper on CPU (recommended for local quota-independent use). On an 8 GB RAM machine start with `base` + `int8`; `small` may be slower and use more memory.
+- **Vision:** Gemini is the default; Groq Qwen vision can be selected as an alternative and batches up to three scene frames per request. The story engine automatically tries other configured providers when a selected provider fails.
+- **Story/script text:** Gemini is the default with Groq as a configured fallback.
+- **Speech:** Edge TTS remains the default online TTS. It is a free community CLI integration, not a guaranteed unlimited or contractual service. A local/offline Hindi TTS provider can be configured separately when available.
+
+Cloud provider free quotas are account-specific and can change. This project does not claim unlimited hosted API access; local Faster-Whisper avoids hosted transcription quotas.
+
+Install Faster-Whisper (recommended):
+```bash
+python -m pip install faster-whisper
+```
+Then set `WHISPER_MODEL=base`, `WHISPER_COMPUTE=int8`, and `PYTHON_PATH=python` in `.env`. The OpenAI Whisper CLI is supported as a slower fallback.
+
 ## Quick Local Start
 
 ```bash
 pnpm install
 pnpm run setup
-# Configure real provider keys in .env (GEMINI_API_KEY, GROQ_API_KEY, etc.)
+# Configure GEMINI_API_KEY and/or GROQ_API_KEY in .env.
+# Install Faster-Whisper separately if local transcription is desired.
 pnpm dev
 ```
 
