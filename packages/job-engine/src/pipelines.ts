@@ -48,9 +48,10 @@ export interface PipelineContext {
 async function transcribeWithFallback(
   registry: ProviderRegistry,
   mediaPath: string,
-  language = 'auto'
+  language = 'auto',
+  preferredProviderId = 'whisper'
 ): Promise<TranscriptSegment[]> {
-  const providers = registry.getAvailableProviders('transcription', 'whisper');
+  const providers = registry.getAvailableProviders('transcription', preferredProviderId);
   if (providers.length === 0) throw new Error('No configured transcription provider is available.');
   const failures: string[] = [];
   for (const provider of providers) {
@@ -448,7 +449,7 @@ async function runChangeShortVoicePipeline(
 
   if (transcript.length === 0) {
     const audioPath = await extractTranscriptionAudio(sourcePath, path.join(jobDir, 'voice-source-audio-16k.wav'));
-    transcript = await transcribeWithFallback(ctx.registry, audioPath, config.sourceLanguage);
+    transcript = await transcribeWithFallback(ctx.registry, audioPath, config.sourceLanguage, config.transcriptionProvider);
   }
   ctx.queue.updateProject(project.id, { transcriptJson: JSON.stringify(transcript) });
 
