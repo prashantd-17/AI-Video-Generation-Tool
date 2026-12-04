@@ -5,6 +5,7 @@ import {
   GeminiProvider,
   GroqProvider,
   LocalWhisperProvider,
+  PiperTtsProvider,
   VoiceStudioProvider,
   VoxCpm2Provider,
 } from './adapters.js';
@@ -17,6 +18,7 @@ export class ProviderRegistry {
     this.register(new GroqProvider());
     this.register(new GeminiProvider());
     this.register(new EdgeTtsProvider());
+    this.register(new PiperTtsProvider());
     this.register(new VoiceStudioProvider());
     this.register(new FishAudioProvider());
     this.register(new VoxCpm2Provider());
