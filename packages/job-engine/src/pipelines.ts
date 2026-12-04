@@ -45,6 +45,27 @@ export interface PipelineContext {
   storageDir: string;
 }
 
+async function transcribeWithFallback(
+  registry: ProviderRegistry,
+  mediaPath: string,
+  language = 'auto'
+): Promise<TranscriptSegment[]> {
+  const providers = registry.getAvailableProviders('transcription', 'whisper');
+  if (providers.length === 0) throw new Error('No configured transcription provider is available.');
+  const failures: string[] = [];
+  for (const provider of providers) {
+    try {
+      if (!provider.transcribe) throw new Error('Provider has no transcription implementation.');
+      const transcript = await provider.transcribe({ mediaPath, language });
+      if (transcript.length === 0) throw new Error('Provider returned no timestamped segments.');
+      return transcript;
+    } catch (error) {
+      failures.push(`${provider.id}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  throw new Error(`All transcription providers failed: ${failures.join(' | ')}`);
+}
+
 function resolveMusicAsset(storageDir: string, requestedTrack?: string | null): string | null {
   const musicDir = process.env.MUSIC_ASSETS_DIR
     ? path.resolve(process.cwd(), process.env.MUSIC_ASSETS_DIR)
@@ -130,14 +151,9 @@ async function runMovieRecapPipeline(
     ? (JSON.parse(project.transcriptJson) as TranscriptSegment[])
     : [];
   if (transcript.length === 0) {
-    const sttProvider = ctx.registry.requireProvider('transcription', 'auto');
-    if (!sttProvider.transcribe) {
-      throw new Error(`Provider "${sttProvider.id}" advertises transcription but has no transcribe implementation.`);
-    }
-    ctx.queue.updateProgress(job.id, 'transcribing', 'source_transcription', 36, `Transcribing source audio with ${sttProvider.name}`);
+    ctx.queue.updateProgress(job.id, 'transcribing', 'source_transcription', 36, 'Transcribing source audio with local/cloud fallback');
     const audioPath = await extractTranscriptionAudio(sourcePath, path.join(jobDir, 'source-audio-16k.wav'));
-    transcript = await sttProvider.transcribe({ mediaPath: audioPath, language: 'auto' });
-    if (transcript.length === 0) throw new Error('Source transcription returned no timestamped segments.');
+    transcript = await transcribeWithFallback(ctx.registry, audioPath, 'auto');
     ctx.queue.updateProject(project.id, { transcriptJson: JSON.stringify(transcript) });
   }
   const storyMap: StoryMap = project.storyMapJson
@@ -307,11 +323,8 @@ async function runShortsStudioPipeline(
     ? (JSON.parse(project.transcriptJson) as TranscriptSegment[])
     : [];
   if (transcript.length === 0) {
-    const sttProvider = ctx.registry.requireProvider('transcription', 'auto');
-    if (!sttProvider.transcribe) throw new Error(`Provider "${sttProvider.id}" has no transcription implementation.`);
     const audioPath = await extractTranscriptionAudio(sourcePath, path.join(jobDir, 'shorts-source-audio-16k.wav'));
-    transcript = await sttProvider.transcribe({ mediaPath: audioPath, language: 'auto' });
-    if (transcript.length === 0) throw new Error('Shorts source transcription returned no timestamped segments.');
+    transcript = await transcribeWithFallback(ctx.registry, audioPath, 'auto');
     ctx.queue.updateProject(project.id, { transcriptJson: JSON.stringify(transcript) });
   }
   const storyMap = await buildStoryMap(project.name, metadata, visualAnalyses, transcript, ctx.registry, config.textProvider);
@@ -434,18 +447,8 @@ async function runChangeShortVoicePipeline(
     : [];
 
   if (transcript.length === 0) {
-    const sttProvider = ctx.registry.requireProvider('transcription', config.transcriptionProvider);
-    if (!sttProvider.transcribe) {
-      throw new Error(`Provider "${sttProvider.id}" does not implement transcribe.`);
-    }
     const audioPath = await extractTranscriptionAudio(sourcePath, path.join(jobDir, 'voice-source-audio-16k.wav'));
-    transcript = await sttProvider.transcribe({
-      mediaPath: audioPath,
-      language: config.sourceLanguage,
-    });
-    if (transcript.length === 0) {
-      throw new Error('Transcription returned zero segments.');
-    }
+    transcript = await transcribeWithFallback(ctx.registry, audioPath, config.sourceLanguage);
   }
   ctx.queue.updateProject(project.id, { transcriptJson: JSON.stringify(transcript) });
 
