@@ -34,6 +34,23 @@ export class ProviderRegistry {
     return Array.from(this.providers.values()).map((p) => p.getStatus());
   }
 
+  /** Preferred provider first, followed by other configured providers implementing the capability. */
+  getAvailableProviders(capability: ProviderCapability, preferredId?: string): AIProviderAdapter[] {
+    const candidates = Array.from(this.providers.values()).filter(
+      (provider) => provider.capabilities.includes(capability) &&
+        typeof (capability === 'text' ? provider.generateText
+          : capability === 'vision' ? provider.analyzeImage
+          : capability === 'transcription' ? provider.transcribe
+          : provider.generateSpeech) === 'function' &&
+        provider.getStatus().available
+    );
+    return candidates.sort((a, b) => {
+      if (a.id === preferredId) return -1;
+      if (b.id === preferredId) return 1;
+      return 0;
+    });
+  }
+
   /**
    * Strict provider resolution: if a specific providerId is requested, it MUST exist,
    * support the requested capability, and be available. Never silently substitutes another provider.
