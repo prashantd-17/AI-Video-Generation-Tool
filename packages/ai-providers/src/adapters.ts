@@ -353,7 +353,7 @@ export class LocalWhisperProvider implements AIProviderAdapter {
         model: process.env.WHISPER_MODEL || 'base',
         compute: process.env.WHISPER_COMPUTE || 'int8',
       },
-      reason: installed ? 'Local whisper CLI detected' : 'Optional: install openai-whisper CLI',
+      reason: installed ? 'Local transcription engine detected' : 'Install faster-whisper (recommended) or openai-whisper CLI',
       freeTier: true,
     };
   }
