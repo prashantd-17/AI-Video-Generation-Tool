@@ -65,7 +65,12 @@ export async function analyzeSceneFrames(
 
     const raw = await withProviderFallback(registry, 'vision', visionProviderId, async (provider) => {
       if (provider.analyzeImages) {
-        return provider.analyzeImages({ images: imageMetadata, prompt: batchPrompt });
+        const response = await provider.analyzeImages({ images: imageMetadata, prompt: batchPrompt });
+        const validation = JSON.parse(response) as { analyses?: Array<{ sceneId?: string }> };
+        if (!Array.isArray(validation.analyses) || imageMetadata.some((item) => !validation.analyses!.some((entry) => entry.sceneId === item.sceneId))) {
+          throw new Error('Provider returned invalid or incomplete batched vision JSON.');
+        }
+        return response;
       }
       if (!provider.analyzeImage) throw new Error(`Provider "${provider.id}" has no vision method.`);
       const items = [];
@@ -131,13 +136,15 @@ export async function buildStoryMap(
 
   const raw = await withProviderFallback(registry, 'text', textProviderId, async (provider) => {
     if (!provider.generateText) throw new Error(`Provider "${provider.id}" has no text generation method.`);
-    return provider.generateText({
+    const response = await provider.generateText({
       systemPrompt:
         'You are an expert film story analyst. Construct a chronological StoryMap JSON grounded strictly in the provided visual analysis and transcript evidence. Never invent events or characters not supported by the evidence.',
       prompt: `Project: ${projectTitle} (Duration: ${metadata.durationSec}s)\n\nVisual Analysis:\n${visualSummary}\n\nTranscript:\n${transcriptSummary || '(No dialogue transcript)'}\n\nReturn strict JSON: { "title": string, "genre": string, "logline": string, "centralConflict": string, "characters": [{ "name": string, "role": "protagonist"|"antagonist"|"supporting"|"unknown", "description": string, "relationships": string[] }], "events": [{ "id": string, "order": number, "beat": "setup"|"inciting_incident"|"rising_action"|"obstacle"|"discovery"|"twist"|"climax"|"resolution", "title": string, "summary": string, "startSec": number, "endSec": number, "sceneIds": string[], "characters": string[], "evidence": string, "confidence": number, "importanceScore": number }] }`,
       jsonMode: true,
       temperature: 0.25,
     });
+    JSON.parse(response);
+    return response;
   });
 
   const parsed = JSON.parse(raw) as Partial<StoryMap>;
@@ -197,13 +204,15 @@ export async function generateRecapScript(
 
   const raw = await withProviderFallback(registry, 'text', textProviderId, async (provider) => {
     if (!provider.generateText) throw new Error(`Provider "${provider.id}" has no text generation method.`);
-    return provider.generateText({
+    const response = await provider.generateText({
       systemPrompt:
         'You are a professional YouTube movie recap scriptwriter. Write an original, compelling narration script with a strong opening hook, clear chronological progression, character explanations, suspense, twists, climax, and satisfying conclusion. Never repeat sentences or fabricate plot points.',
       prompt: `Title: ${storyMap.title}\nLanguage: ${options.language}\nStyle: ${options.narrationStyle}\nTarget Duration: ${effectiveTarget}s (~${targetWordCount} words total)\nShort-form: ${Boolean(options.isShort)}\n\nChronological Story Events:\n${eventsText}\n\nReturn strict JSON: { "title": string, "hook": string, "blocks": [{ "section": "hook"|"intro"|"body"|"twist"|"climax"|"ending", "storyEventId": string|null, "text": string }] }`,
       jsonMode: true,
       temperature: 0.65,
     });
+    JSON.parse(response);
+    return response;
   });
 
   const parsed = JSON.parse(raw) as {
