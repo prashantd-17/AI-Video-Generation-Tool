@@ -24,7 +24,7 @@ export async function analyzeSceneFrames(
     throw new Error('No usable keyframes were extracted for visual analysis.');
   }
 
-  const sample = candidates.slice(0, 24);
+  const sample = candidates; // Keyframes are sampled across the full source duration by scene detection.
   const analyses: VisualFrameAnalysis[] = [];
 
   for (const scene of sample) {
@@ -72,7 +72,6 @@ export async function buildStoryMap(
   }
 
   const visualSummary = visualAnalyses
-    .slice(0, 24)
     .map(
       (v) =>
         `[${v.timestampSec}s | ${v.sceneId}] loc=${v.location}; chars=${v.characters.join(', ')}; actions=${v.actions.join(', ')}; context=${v.context}`
@@ -80,7 +79,6 @@ export async function buildStoryMap(
     .join('\n');
 
   const transcriptSummary = transcript
-    .slice(0, 40)
     .map((t) => `[${t.startSec.toFixed(1)}s-${t.endSec.toFixed(1)}s] ${t.text}`)
     .join('\n');
 
