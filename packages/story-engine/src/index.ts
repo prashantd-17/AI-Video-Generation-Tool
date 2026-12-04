@@ -46,32 +46,58 @@ export async function analyzeSceneFrames(
 
   const sample = candidates; // Keyframes are sampled across the full source duration by scene detection.
   const analyses: VisualFrameAnalysis[] = [];
+  const batchSize = 3;
 
-  for (const scene of sample) {
-    const midSec = Number((scene.startSec + scene.durationSec / 2).toFixed(2));
-    const raw = await withProviderFallback(registry, 'vision', visionProviderId, async (provider) => {
-      if (!provider.analyzeImage) throw new Error(`Provider "${provider.id}" has no image analysis method.`);
-      return provider.analyzeImage({
-        imagePath: scene.keyframePath!,
-        prompt:
-          'Analyze this movie frame. Return strict JSON with keys: characters (string[]), actions (string[]), location (string), objects (string[]), events (string[]), context (string), mood (string), visualQualityScore (0-1), confidence (0-1). Report only what is visibly supported.',
-      });
-    });
-
-    const parsed = JSON.parse(raw) as Partial<VisualFrameAnalysis>;
-    analyses.push({
+  for (let offset = 0; offset < sample.length; offset += batchSize) {
+    const batch = sample.slice(offset, offset + batchSize);
+    const imageMetadata = batch.map((scene) => ({
+      imagePath: scene.keyframePath!,
       sceneId: scene.id,
-      timestampSec: midSec,
-      characters: Array.isArray(parsed.characters) ? parsed.characters : [],
-      actions: Array.isArray(parsed.actions) ? parsed.actions : [],
-      location: parsed.location || 'unknown',
-      objects: Array.isArray(parsed.objects) ? parsed.objects : [],
-      events: Array.isArray(parsed.events) ? parsed.events : [],
-      context: parsed.context || '',
-      mood: parsed.mood || 'neutral',
-      visualQualityScore: Number(parsed.visualQualityScore ?? 0.75),
-      confidence: Number(parsed.confidence ?? 0.75),
+      timestampSec: Number((scene.startSec + scene.durationSec / 2).toFixed(2)),
+    }));
+    const batchPrompt = [
+      'Analyze every supplied movie frame independently. The images are provided in this exact order:',
+      ...imageMetadata.map((item, index) => `${index + 1}. sceneId=${item.sceneId}, timestampSec=${item.timestampSec}`),
+      'Return strict JSON with an "analyses" array containing exactly one object per image in the same order.',
+      'Each object must contain sceneId, characters (string[]), actions (string[]), location (string), objects (string[]), events (string[]), context (string), mood (string), visualQualityScore (0-1), confidence (0-1).',
+      'Report only what is visibly supported. Do not merge details across different images.',
+    ].join('\n');
+
+    const raw = await withProviderFallback(registry, 'vision', visionProviderId, async (provider) => {
+      if (provider.analyzeImages) {
+        return provider.analyzeImages({ images: imageMetadata, prompt: batchPrompt });
+      }
+      if (!provider.analyzeImage) throw new Error(`Provider "${provider.id}" has no vision method.`);
+      const items = [];
+      for (const item of imageMetadata) {
+        const result = await provider.analyzeImage({
+          imagePath: item.imagePath,
+          prompt: `Analyze movie frame ${item.sceneId} at ${item.timestampSec}s. Return strict JSON with keys: characters (string[]), actions (string[]), location (string), objects (string[]), events (string[]), context (string), mood (string), visualQualityScore (0-1), confidence (0-1). Report only what is visibly supported.`,
+        });
+        items.push({ sceneId: item.sceneId, ...JSON.parse(result) });
+      }
+      return JSON.stringify({ analyses: items });
     });
+
+    const parsedBatch = JSON.parse(raw) as { analyses?: Array<Partial<VisualFrameAnalysis> & { sceneId?: string }> };
+    const bySceneId = new Map((parsedBatch.analyses ?? []).map((item) => [item.sceneId, item]));
+    for (const item of imageMetadata) {
+      const parsed = bySceneId.get(item.sceneId);
+      if (!parsed) throw new Error(`Vision provider omitted scene ${item.sceneId} from its batch response.`);
+      analyses.push({
+        sceneId: item.sceneId,
+        timestampSec: item.timestampSec,
+        characters: Array.isArray(parsed.characters) ? parsed.characters : [],
+        actions: Array.isArray(parsed.actions) ? parsed.actions : [],
+        location: parsed.location || 'unknown',
+        objects: Array.isArray(parsed.objects) ? parsed.objects : [],
+        events: Array.isArray(parsed.events) ? parsed.events : [],
+        context: parsed.context || '',
+        mood: parsed.mood || 'neutral',
+        visualQualityScore: Number(parsed.visualQualityScore ?? 0.5),
+        confidence: Number(parsed.confidence ?? 0.5),
+      });
+    }
   }
 
   return analyses;
