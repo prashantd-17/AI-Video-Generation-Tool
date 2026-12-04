@@ -460,6 +460,8 @@ async function runChangeShortVoicePipeline(
       voicePreset: config.voicePreset,
       language: config.outputLanguage,
       minTempo: config.voxcpm2MinTempo,
+      preserveSourceTimestamps: true,
+      timelineOffsetSec: config.removeIntroFramesSec,
     },
     ctx.registry
   );
