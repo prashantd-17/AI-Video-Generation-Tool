@@ -76,7 +76,7 @@ export async function generateNarrationForScript(
       outputPath: rawPath,
     });
 
-    let finalBlockPath = rawPath;
+    let finalBlockPath = result.outputPath;
     let finalDuration = result.durationSec;
     let tempoApplied = 1.0;
 
