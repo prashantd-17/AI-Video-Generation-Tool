@@ -13,9 +13,9 @@ export class ProviderRegistry {
   private providers = new Map<string, AIProviderAdapter>();
 
   constructor() {
-    this.register(new GeminiProvider());
-    this.register(new GroqProvider());
     this.register(new LocalWhisperProvider());
+    this.register(new GroqProvider());
+    this.register(new GeminiProvider());
     this.register(new EdgeTtsProvider());
     this.register(new VoiceStudioProvider());
     this.register(new FishAudioProvider());
