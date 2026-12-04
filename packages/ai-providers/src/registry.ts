@@ -39,7 +39,7 @@ export class ProviderRegistry {
     const candidates = Array.from(this.providers.values()).filter(
       (provider) => provider.capabilities.includes(capability) &&
         typeof (capability === 'text' ? provider.generateText
-          : capability === 'vision' ? provider.analyzeImage
+          : capability === 'vision' ? (provider.analyzeImage || provider.analyzeImages)
           : capability === 'transcription' ? provider.transcribe
           : provider.generateSpeech) === 'function' &&
         provider.getStatus().available
