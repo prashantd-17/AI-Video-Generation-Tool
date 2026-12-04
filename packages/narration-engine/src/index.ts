@@ -212,10 +212,8 @@ export async function rewriteTranscriptForVoiceChange(
     throw new Error('Cannot rewrite narration: transcript has no segments.');
   }
 
-  const textProvider = registry.requireProvider('text', config.textProvider);
-  if (!textProvider.generateText) {
-    throw new Error(`Provider "${textProvider.id}" does not implement generateText.`);
-  }
+  const textProviders = registry.getAvailableProviders('text', config.textProvider);
+  if (textProviders.length === 0) throw new Error('No configured text-generation provider is available for transcript rewriting.');
 
   const blocks: NarrationBlock[] = [];
 
@@ -236,12 +234,23 @@ export async function rewriteTranscriptForVoiceChange(
       ? 'Occasional scene-appropriate colloquial profanity is permitted if natural.'
       : 'Strictly exclude all gaalis/profanity while keeping colloquial energy.';
 
-    const rewritten = await textProvider.generateText({
-      systemPrompt: `You are a professional voiceover dubbing writer. ${styleInstruction} ${gaaliInstruction} Match the spoken length of the original segment closely. Return ONLY the rewritten line.`,
-      prompt: `Original (${(seg.endSec - seg.startSec).toFixed(1)}s): ${mappedSource}`,
-      temperature: 0.5,
-      maxTokens: 256,
-    });
+    let rewritten = '';
+    const failures: string[] = [];
+    for (const provider of textProviders) {
+      try {
+        if (!provider.generateText) throw new Error('Provider has no text generation method.');
+        rewritten = await provider.generateText({
+          systemPrompt: `You are a professional voiceover dubbing writer. ${styleInstruction} ${gaaliInstruction} Match the spoken length of the original segment closely. Return ONLY the rewritten line.`,
+          prompt: `Original (${(seg.endSec - seg.startSec).toFixed(1)}s): ${mappedSource}`,
+          temperature: 0.5,
+          maxTokens: 256,
+        });
+        break;
+      } catch (error) {
+        failures.push(`${provider.id}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (!rewritten.trim()) throw new Error(`All text providers failed while rewriting transcript segment ${i + 1}: ${failures.join(' | ')}`);
 
     let text = applyCharacterNameMapping(rewritten.trim(), config.characterNameMap);
     const gaaliCheck = validateHindiGaalis(text, config.allowGaalis);
