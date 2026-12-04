@@ -184,6 +184,13 @@ export function buildClipVideoFilter(
   }
 
   filters.push(`fps=${fps}`);
+  const sourceDuration = Math.max(0, clip.sourceEndSec - clip.sourceStartSec);
+  const missingDuration = Math.max(0, dur - sourceDuration);
+  if (missingDuration > 0.05) {
+    // Preserve narration timing when a selected source scene is shorter than its narration block.
+    // Freeze the final decoded frame rather than allowing FFmpeg to silently shorten the clip.
+    filters.push(`tpad=stop_mode=clone:stop_duration=${missingDuration.toFixed(3)}`);
+  }
   if (isFirst) filters.push('fade=t=in:st=0:d=0.4');
   if (isLast) filters.push(`fade=t=out:st=${Math.max(0, dur - 0.5).toFixed(2)}:d=0.5`);
   filters.push('format=yuv420p');
