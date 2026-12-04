@@ -464,6 +464,56 @@ export class EdgeTtsProvider implements AIProviderAdapter {
   }
 }
 
+export class PiperTtsProvider implements AIProviderAdapter {
+  id = 'piper';
+  name = 'Piper (Local Offline TTS)';
+  capabilities: AIProviderAdapter['capabilities'] = ['speech', 'speech_preview'];
+  freeTier = true;
+
+  getStatus(): ProviderStatus {
+    const installed = hasCli('piper');
+    const modelPath = process.env.PIPER_MODEL_PATH?.trim();
+    const configured = installed && Boolean(modelPath && fs.existsSync(modelPath));
+    return {
+      id: this.id,
+      name: this.name,
+      configured,
+      available: configured,
+      connectionState: configured ? 'connected' : 'unconfigured',
+      capabilities: [...this.capabilities],
+      models: { model: modelPath || 'not configured' },
+      reason: !installed ? 'Install Piper TTS CLI (pip install piper-tts)' : !configured ? 'Set PIPER_MODEL_PATH to a downloaded Hindi or other Piper ONNX voice model' : 'Local Piper voice model is ready',
+      freeTier: true,
+    };
+  }
+
+  async testConnection(): Promise<{ ok: boolean; details: string }> {
+    const status = this.getStatus();
+    return { ok: status.available, details: status.reason || 'Piper status unavailable' };
+  }
+
+  async generateSpeech(req: SpeechGenerationRequest): Promise<SpeechGenerationResult> {
+    const modelPath = req.voicePreset && fs.existsSync(req.voicePreset)
+      ? req.voicePreset
+      : process.env.PIPER_MODEL_PATH?.trim();
+    if (!hasCli('piper')) throw new Error('Piper CLI is not installed. Install it with: python -m pip install piper-tts');
+    if (!modelPath || !fs.existsSync(modelPath)) throw new Error('PIPER_MODEL_PATH must point to a downloaded Piper .onnx voice model.');
+    fs.mkdirSync(path.dirname(req.outputPath), { recursive: true });
+    const outputPath = req.outputPath.replace(/\\.(mp3|m4a)$/i, '.wav');
+    execFileSync('piper', ['--model', modelPath, '--output_file', outputPath], {
+      input: req.text,
+      encoding: 'utf8',
+      timeout: 180_000,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    if (!fs.existsSync(outputPath) || fs.statSync(outputPath).size === 0) {
+      throw new Error('Piper did not produce a non-empty WAV file.');
+    }
+    const durationSec = await probeAudioDuration(outputPath);
+    return { outputPath, durationSec, providerId: this.id, voicePreset: modelPath };
+  }
+}
+
 export class VoiceStudioProvider implements AIProviderAdapter {
   id = 'voicestudio';
   name = 'VoiceStudio';
