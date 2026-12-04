@@ -244,6 +244,7 @@ async function runMovieRecapPipeline(
     expectedDurationSec: narrationResult.totalDurationSec,
     subtitleSrtPath: subtitleExportPath,
     narrationDurationSec: narrationResult.totalDurationSec,
+    narrationAudioPath: narrationResult.masterAudioPath,
   });
 
   const qualityReportPath = path.join(exportsDir, 'quality-report.json');
@@ -391,6 +392,7 @@ async function runShortsStudioPipeline(
     maxDurationSec: configuredCeiling,
     subtitleSrtPath: subtitleExportPath,
     narrationDurationSec: narrationResult.totalDurationSec,
+    narrationAudioPath: narrationResult.masterAudioPath,
   });
 
   const qualityReportPath = path.join(exportsDir, 'quality-report.json');
@@ -489,6 +491,7 @@ async function runChangeShortVoicePipeline(
   ctx.queue.updateProgress(job.id, 'verification', 'output_verification', 96, 'Verifying voice-replaced MP4');
   const verification = await verifyOutputVideo(outputMp4, {
     narrationDurationSec: narrationResult.totalDurationSec,
+    narrationAudioPath: narrationResult.masterAudioPath,
   });
 
   const qualityReportPath = path.join(exportsDir, 'quality-report.json');
